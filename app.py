@@ -1,8 +1,16 @@
-"""Giao diện web: streamlit run app.py  (chạy local hoặc deploy Streamlit Community Cloud)"""
+"""Giao diện web: streamlit run app.py  (chạy local hoặc deploy Streamlit Community Cloud)
+
+Mỗi phiên làm việc có một mã ngẫu nhiên riêng (nằm trong đường link, tham số ?s=...) và một thư mục
+riêng work/<mã>/<sách>/. Người khác không dùng chung dữ liệu, kể cả khi tải đúng cùng một file EPUB.
+Mở lại đúng đường link đó để nối lại phiên (kể cả sau khi đóng trình duyệt).
+"""
 import hashlib
 import json
+import re
+import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import streamlit as st
@@ -25,6 +33,7 @@ FREE_LIMITS = [
     ("2.5-flash-lite", 10, 250_000, 20, "Sắp bị ngừng hỗ trợ, không nên dùng"),
 ]
 DEFAULT_RPM = 12
+SID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def limits_for(model_id: str):
@@ -81,7 +90,28 @@ class Job:
         self.thread.start()
 
 
+def purge(sid: str):
+    """Xoá toàn bộ dữ liệu của phiên: thư mục work/<sid>/ và các job trong bộ nhớ."""
+    jobs = get_jobs()
+    for k in [k for k in jobs if k[0] == sid]:
+        jobs[k].stop.set()
+        jobs.pop(k, None)
+    shutil.rmtree(WORK / sid, ignore_errors=True)
+    st.session_state["purged"] = True
+
+
+# ---- mã phiên riêng, nằm trong đường link
+sid = st.query_params.get("s", "")
+if not SID_RE.match(sid or ""):
+    sid = uuid.uuid4().hex
+    st.query_params["s"] = sid
+
 st.title("📘 Dịch EPUB Anh → Việt (Gemini)")
+st.caption("Dữ liệu của bạn nằm trong phiên riêng gắn với đường link này. Hãy lưu (bookmark) đúng link "
+           "đang mở để nối lại sau. Không gửi link này cho người khác.")
+
+if st.session_state.pop("purged", False):
+    st.success("Đã xoá toàn bộ dữ liệu của phiên này trên máy chủ (bản dịch, glossary, tiến độ, nhật ký).")
 
 with st.sidebar:
     st.header("Cài đặt")
@@ -94,7 +124,6 @@ with st.sidebar:
             st.error(f"Không lấy được danh sách model: {e}")
     models = st.session_state.get("models", [])
     if models:
-        # đưa các model miễn phí đã biết lên đầu danh sách
         known = [m for m in models if limits_for(m)]
         other = [m for m in models if not limits_for(m)]
         model = st.selectbox("Model", known + other)
@@ -117,6 +146,10 @@ with st.sidebar:
                     help="Đặt thấp hơn hạn mức RPM của model.")
     batch = st.slider("Kích thước mỗi lô (ký tự)", 5000, 40000, 20000, 1000,
                       help="Lô lớn = ít yêu cầu hơn nhưng dễ lỗi JSON hơn.")
+    auto_purge = st.checkbox("Tự xoá dữ liệu trên máy chủ sau khi tải EPUB (chỉ khi đã dịch 100%)",
+                             value=False,
+                             help="Tắt thì bạn vẫn tiếp tục được sau này. Bật thì sau khi bấm tải EPUB hoàn chỉnh, "
+                                  "mọi dữ liệu của phiên bị xoá.")
 
     with st.expander("Bảng hạn mức model miễn phí"):
         st.markdown("| Model | RPM | RPD | Ghi chú |\n|---|---|---|---|\n" + "\n".join(
@@ -124,17 +157,24 @@ with st.sidebar:
         st.caption("Số liệu lấy từ ảnh chụp Google AI Studio. Kiểm tra lại trước khi dùng.")
 
 up = st.file_uploader("Tải file EPUB lên", type=["epub"])
-extra = st.file_uploader("(Tuỳ chọn) Tải lại file tiến độ cache.json để tiếp tục", type=["json"])
+c_up, g_up = st.columns(2)
+extra = c_up.file_uploader("(Tuỳ chọn) cache.json để tiếp tục", type=["json"])
+extra_g = g_up.file_uploader("(Tuỳ chọn) glossary.json để tiếp tục", type=["json"])
 
 if up:
     data = up.getvalue()
     fid = hashlib.sha1(data).hexdigest()[:12]
-    wd = WORK / fid
+    wd = WORK / sid / fid          # thư mục riêng của phiên, không dùng chung với ai
     wd.mkdir(parents=True, exist_ok=True)
-    if extra is not None and not (wd / "cache.json").exists():
-        (wd / "cache.json").write_bytes(extra.getvalue())
+    for upl, fname in ((extra, "cache.json"), (extra_g, "glossary.json")):
+        if upl is not None and not (wd / fname).exists():
+            try:
+                json.loads(upl.getvalue())
+                (wd / fname).write_bytes(upl.getvalue())
+            except Exception:
+                st.error(f"{fname} không phải JSON hợp lệ, đã bỏ qua.")
     jobs = get_jobs()
-    job = jobs.setdefault(fid, Job())
+    job = jobs.setdefault((sid, fid), Job())
 
     try:
         probe = core.Epub(data)
@@ -152,7 +192,8 @@ if up:
         st.stop()
 
     running = job.status == "running"
-    label = "Tiếp tục" if job.status in ("paused", "stopped", "error") else "Bắt đầu dịch"
+    label = "Tiếp tục" if job.status in ("paused", "stopped", "error") or (wd / "cache.json").exists() \
+        else "Bắt đầu dịch"
     b1, b2 = st.columns(2)
     if b1.button(label, disabled=running or not (api_key and model), type="primary"):
         job.start(data, api_key, model, mode, rpm, batch, wd)
@@ -173,6 +214,7 @@ if up:
 
     cache_p = wd / "cache.json"
     gloss_p = wd / "glossary.json"
+    qa_p = wd / "qa_report.json"
     total = len(probe.all_items())
     if cache_p.exists():
         cache = json.loads(cache_p.read_text(encoding="utf-8"))
@@ -181,17 +223,36 @@ if up:
         if not running:
             out = probe.build(cache, mode)
             name = Path(up.name).stem + (".vi.epub" if mode == "vi" else ".bilingual.epub")
-            st.download_button("⬇️ Tải EPUB" + ("" if done == total
-                                                else " (một phần, đoạn chưa dịch còn tiếng Anh)"),
-                               out, file_name=name, mime="application/epub+zip")
+            complete = done == total
+            st.download_button(
+                "⬇️ Tải EPUB" + ("" if complete else " (một phần, đoạn chưa dịch còn tiếng Anh)"),
+                out, file_name=name, mime="application/epub+zip",
+                on_click=(purge if (auto_purge and complete) else None),
+                args=((sid,) if (auto_purge and complete) else None))
             st.download_button("⬇️ Tải file tiến độ (cache.json)", cache_p.read_bytes(),
                                file_name="cache.json", mime="application/json")
     if gloss_p.exists() and not running:
         st.download_button("⬇️ Tải glossary.json (nhân vật, xưng hô, thuật ngữ)",
                            gloss_p.read_bytes(), file_name="glossary.json", mime="application/json")
+    if qa_p.exists() and not running:
+        st.download_button("⬇️ Tải qa_report.json (các đoạn nên xem lại)",
+                           qa_p.read_bytes(), file_name="qa_report.json", mime="application/json")
 
     if job.status == "running":
         time.sleep(2)
         st.rerun()
-else:
+
+busy = any(j.status == "running" for k, j in get_jobs().items() if k[0] == sid)
+if busy:
+    pass  # đang chạy: không cho xoá
+elif (WORK / sid).exists():
+    st.divider()
+    st.subheader("Xoá dữ liệu")
+    st.caption("Xoá vĩnh viễn bản dịch, glossary, tiến độ và nhật ký của phiên này trên máy chủ. "
+               "Sau khi xoá không thể tiếp tục. Hãy tải về những gì bạn cần trước.")
+    sure = st.checkbox("Tôi đã tải về những gì cần giữ và muốn xoá hết")
+    st.button("🗑️ Xoá toàn bộ dữ liệu của phiên này", disabled=not sure,
+              on_click=purge, args=(sid,))
+
+if not up:
     st.info("Nhập API key ở thanh bên, chọn model, rồi tải EPUB lên.")
