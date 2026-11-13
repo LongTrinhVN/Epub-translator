@@ -34,7 +34,7 @@ STOP_EN = re.compile(r"\b(the|and|of|to|is|was|that|with|for|which|from|they|the
                      re.I)
 MIN_SAME_LEN = 40   # đoạn giống hệt bản gốc dài hơn mức này mới bị coi là chưa dịch
 MAX_NAME_LEN_SKIP = 3
-GLOSSARY_VERSION = 3
+GLOSSARY_VERSION = 4
 
 
 class QuotaExhausted(Exception):
@@ -287,8 +287,43 @@ def check_pronouns(e: str, v: str, people: list) -> list:
     return [f"đại từ sai quy ước ({who}); không dùng: {', '.join(found[:5])}"]
 
 
+def load_geo():
+    """Bảng địa danh Việt hoá (geo_vi.json cạnh core.py). Khoá tra cứu không phân biệt hoa thường."""
+    try:
+        with open(Path(__file__).with_name("geo_vi.json"), encoding="utf-8") as f:
+            d = json.load(f).get("places", {})
+        return dict(d)
+    except Exception:
+        return {}
+
+
+GEO = load_geo()                                   # giữ nguyên hoa thường của khoá
+GEO_L = {k.lower(): v for k, v in GEO.items()}
+
+IMPERIAL = re.compile(
+    r"\b(miles?|feet|foot|inch(?:es)?|yards?|pounds?|lbs?|ounces?|gallons?|acres?|mph|fahrenheit)\b"
+    r"|°\s?F\b|\bdặm\b|\bđộ F\b", re.I)
+IMPERIAL_EN = re.compile(
+    r"\b(miles?|feet|foot|inch(?:es)?|yards?|pounds?|lbs?|ounces?|gallons?|acres?|mph|fahrenheit)\b|°\s?F\b",
+    re.I)
+
+
+def place_standalone(e: str, place: str) -> bool:
+    """Địa danh đứng một mình (không nằm trong tên tổ chức/tác phẩm như 'Bank of America', 'America Online')."""
+    for m in re.finditer(r"(?<![\w])" + re.escape(place) + r"(?![\w])", e):
+        before = e[:m.start()].rstrip()
+        after = e[m.end():].lstrip()
+        if re.search(r"(?:\b[A-Z][\w&.'-]*|\bof|\bthe)$", before) and before and not before.endswith((".", ",", ";", ":", "“", '"')):
+            if re.search(r"\b[A-Z][\w&.'-]*$", before) or before.endswith(" of"):
+                continue
+        if re.match(r"[A-Z][\w&.'-]*", after) and not re.match(r"(?:And|But|The|In|On|At|As|For|With|It|He|She|They|We)\b", after):
+            continue
+        return True
+    return False
+
+
 def find_issues(en_html: str, vi_html: str, names: list, terms: list = None,
-                people: list = None) -> list:
+                people: list = None, places: list = None) -> list:
     """Trả về danh sách 'loại: mô tả'. Rỗng nghĩa là đạt."""
     e, v = plain(en_html), plain(vi_html)
     if not v:
@@ -308,8 +343,15 @@ def find_issues(en_html: str, vi_html: str, names: list, terms: list = None,
                 issues.append("tieng_anh: còn nhiều từ tiếng Anh xen lẫn")
     ne = Counter(re.findall(r"\d+", e))
     nv = Counter(re.findall(r"\d+", v))
+    has_imperial = bool(IMPERIAL_EN.search(e))
+    if has_imperial:          # đổi đơn vị làm số thay đổi: chỉ giữ kiểm tra cho năm (>= 4 chữ số)
+        ne = Counter({k: c for k, c in ne.items() if len(k) >= 4})
     lost = [k for k in ne if nv[k] < ne[k]]
-    invented = [k for k in nv if len(k) >= 3 and nv[k] > ne[k]]
+    invented = [k for k in nv if len(k) >= 3 and nv[k] > ne[k]] if not has_imperial else []
+    bad_unit = sorted({m.group(0) for m in IMPERIAL.finditer(v)})
+    if bad_unit:
+        issues.append("don_vi: phải đổi sang hệ mét (km, m, cm, kg, g, l, ha, °C), còn thấy: "
+                      + ", ".join(bad_unit[:5]))
     if lost or invented:
         issues.append("so_lieu: số/năm không khớp bản gốc (không được đổi, bỏ hay thêm số, năm, đơn vị): "
                       + ", ".join((lost + invented)[:6]))
@@ -317,6 +359,14 @@ def find_issues(en_html: str, vi_html: str, names: list, terms: list = None,
     if missing:
         issues.append("ten_rieng: tên riêng bị dịch hoặc phiên âm, phải giữ nguyên: "
                       + ", ".join(missing[:6]))
+    wrong_geo = []
+    for pl in (places or []):
+        en_n, vi_n = (pl.get("en") or "").strip(), (pl.get("vi") or "").strip()
+        if en_n and vi_n and en_n.lower() != vi_n.lower() and place_standalone(e, en_n):
+            if vi_n.lower() not in v.lower() and re.search(r"(?<![\w])" + re.escape(en_n) + r"(?![\w])", v):
+                wrong_geo.append(f"{en_n} -> {vi_n}")
+    if wrong_geo:
+        issues.append("dia_danh: địa danh phải dùng tên tiếng Việt: " + ", ".join(wrong_geo[:6]))
     if not ref:
         tb = check_terms(e, v, terms)
         if tb:
@@ -566,9 +616,13 @@ def consolidate_prompt(profile, extracted):
             "\n\nRaw entity lists extracted from consecutive parts of the book:\n" +
             json.dumps(extracted, ensure_ascii=False) +
             "\n\nMerge duplicates and aliases. Rules:\n"
-            "- PROPER NOUNS (people, places, organisations, companies, products, publications, "
-            "titles of works): the Vietnamese value must be IDENTICAL to the English spelling. "
-            "Never transliterate or translate them.\n"
+            "- PEOPLE, ORGANISATIONS, COMPANIES, PRODUCTS, PUBLICATIONS, TITLES OF WORKS: the Vietnamese "
+            "value must be IDENTICAL to the English spelling. Never transliterate or translate them.\n"
+            "- PLACES: continents, regions, countries and cities that have an established Vietnamese "
+            "name MUST use it (Asia -> Châu Á, United States/America -> Hoa Kỳ, Japan -> Nhật Bản, "
+            "Australia -> Úc, Middle East -> Trung Đông). Names with no established Vietnamese form "
+            "keep the original spelling (e.g. Hungary, Texas). Never invent a phonetic spelling "
+            "like 'Hung-ga-ri'.\n"
             "- TERMS: choose ONE standard Vietnamese rendering per concept (the established term in "
             "the field if one exists, otherwise keep the English term). Keep acronyms unchanged "
             "(TSMC, EUV). Never give two renderings for one concept. For each term add 'avoid': the "
@@ -589,7 +643,7 @@ def consolidate_prompt(profile, extracted):
             "\"note\": str}], "
             "\"relations\": [{\"a\": str, \"b\": str, \"relation\": str, \"a_calls_b\": str, "
             "\"b_calls_a\": str, \"a_self\": str, \"b_self\": str}], "
-            "\"places\": [{\"en\": str, \"vi\": str (same as en)}], "
+            "\"places\": [{\"en\": str, \"vi\": str (established Vietnamese name, else same as en)}], "
             "\"orgs\": [{\"en\": str, \"vi\": str (same as en)}], "
             "\"terms\": [{\"en\": str, \"vi\": str, \"avoid\": [str]}], "
             "\"addressing\": str (Vietnamese: rules for translating 'I', 'you', 'we' in dialogue and "
@@ -606,7 +660,22 @@ ADDRESSING_RULES = (
     "- The speaker's and listener's GENDER and relative AGE decide ông/bà/anh/chị/cô/chú/bác/em/cháu. "
     "Never let the same person call the same listener by different terms. If the relation is not in "
     "the table, infer it from context and keep the same choice whenever that pair speaks again.\n"
+    "- KINSHIP / POSSESSIVES: 'my brother/sister/uncle/aunt/father...' and 'his/her ...' must use the exact "
+    "Vietnamese kinship word the RELATIONS table gives for that pair and the narrator's own age/gender: "
+    "'my elder brother' -> 'anh tôi', 'my younger brother' -> 'em trai tôi', 'my father's younger "
+    "brother' -> 'chú tôi', 'my mother's brother' -> 'cậu tôi'. Pick it once and never vary it for the "
+    "same person.\n"
+    "- In narration, the same person is always referred to by the same pronoun or the same kinship word.\n"
     "- Generic 'you' addressed to the reader: follow the addressing rules below.\n")
+
+
+def style_block(samples):
+    if not samples:
+        return ""
+    pairs = "\n".join(f"EN: {x['en']}\nVI: {x['vi']}\n" for x in samples)
+    return ("\n\nREFERENCE TRANSLATIONS (already approved earlier in this book). Match their register, "
+            "sentence rhythm, vocabulary choices, pronouns and addressing exactly; stay consistent "
+            "with them:\n" + pairs)
 
 
 def translate_system(g):
@@ -624,17 +693,26 @@ def translate_system(g):
         "2. Tokens like ⟦0⟧, ⟦1⟧ are page markers. Copy each one EXACTLY ONCE into the translation, at the "
         "same place in the sentence flow as in the source. Never drop, repeat, move across sentences "
         "or alter them.\n"
-        "3. PROPER NOUNS keep their ORIGINAL English spelling exactly: people, places, companies, "
+        "3. PROPER NOUNS keep their ORIGINAL English spelling exactly: people, companies, "
         "organisations, products, publications and titles of works. Never transliterate them into "
-        "Vietnamese sounds. Use the NAMES table.\n"
+        "Vietnamese sounds. GEOGRAPHY (continents, regions, countries, well-known cities) uses the "
+        "established Vietnamese name from the NAMES table (en -> vi): America and the US are 'Hoa Kỳ', "
+        "Asia is 'Châu Á'. A place with vi equal to en (e.g. Hungary) keeps its English spelling, "
+        "never a phonetic respelling. Use the NAMES table every time.\n"
         "4. TERMS: use the exact Vietnamese rendering from the TERMS table every time. Never use the "
         "'avoid' variants and never invent another rendering for a listed term.\n"
         "5. Third-person pronouns: use exactly the pronoun fixed for each person in the PEOPLE table. "
         "Never switch between anh/ông/hắn/ngài/gã/y for the same person. If a pronoun would be "
         "ambiguous, repeat the name.\n"
         "6. " + ADDRESSING_RULES.replace("\n- ", "\n   - ") + "\n"
-        "7. Numbers: keep every number, date and year exactly. Use the Vietnamese decimal comma "
-        "(11.8 becomes 11,8). Never convert a year into a century or another form. Keep units.\n"
+        "7. Numbers: keep every year, date, count and money amount exactly. Use the Vietnamese decimal "
+        "comma (11.8 becomes 11,8). Never convert a year into a century or another form.\n"
+        "7b. UNITS: convert EVERY imperial/US unit to the metric system and write only the metric value: "
+        "1 mile = 1,609 km; 1 foot = 0,3048 m; 1 inch = 2,54 cm; 1 yard = 0,9144 m; 1 pound = 0,4536 kg; "
+        "1 ounce = 28,35 g; 1 US gallon = 3,785 l; 1 acre = 0,4047 ha; 1 square mile = 2,59 km²; "
+        "mph -> km/h; °F -> °C = (F - 32) x 5/9. Round naturally (keep 'khoảng' or 'hơn' when the source "
+        "is approximate; do not give false precision). Units already metric (nanometre, mm, km, kg) stay. "
+        "Do not leave 'mile', 'foot', 'inch', 'pound', 'ounce', 'gallon', 'acre' or '°F' in the output.\n"
         "8. Do not leave English words in the Vietnamese text except proper nouns and acronyms.\n"
         "9. Return ONLY JSON: an array [{\"id\": <same id>, \"vi\": <translated HTML fragment>}] covering "
         "every item.\n\n"
@@ -645,9 +723,10 @@ def translate_system(g):
         json.dumps(g.get("people", []), ensure_ascii=False) + "\n\n"
         "RELATIONS TABLE (a, b, relation, a_calls_b, b_calls_a, a_self, b_self)\n" +
         json.dumps(g.get("relations", []), ensure_ascii=False) + "\n\n"
-        "NAMES TABLE (keep these spellings exactly)\n" +
+        "NAMES TABLE (en -> vi: use the vi spelling exactly; organisations and people keep English)\n" +
         json.dumps(g.get("places", []) + g.get("orgs", []), ensure_ascii=False) + "\n\n"
-        "TERMS TABLE (en -> vi, avoid)\n" + json.dumps(g.get("terms", []), ensure_ascii=False))
+        "TERMS TABLE (en -> vi, avoid)\n" + json.dumps(g.get("terms", []), ensure_ascii=False) +
+        style_block(g.get("style_samples")))
 
 
 def audit_system(g):
@@ -667,6 +746,16 @@ def audit_system(g):
 
 
 # --------------------------------------------------------------------------- Pipeline
+def merge_places(places, text):
+    """Bảng địa danh gửi cho model: địa danh của sách + mọi mục trong geo_vi.json xuất hiện trong lô."""
+    have = {(p.get("en") or "").lower() for p in places}
+    out = list(places)
+    for en, vi in GEO.items():
+        if en.lower() not in have and re.search(r"(?<![\w])" + re.escape(en) + r"(?![\w])", text):
+            out.append({"en": en, "vi": vi})
+    return out
+
+
 class Pipeline:
     def __init__(self, epub_bytes, api_key, model, workdir, mode="vi", rpm=5,
                  batch_chars=20000, progress=None, log=print, stop_event=None):
@@ -685,7 +774,35 @@ class Pipeline:
         self.qa_path = self.dir / "qa_report.json"
         self.cache = self._load(self.cache_path, {})
         self.glossary = self._load(self.gloss_path, None)
+        self.style_path = self.dir / "style_samples.json"
+        self.style_samples = self._load(self.style_path, [])
         self.failed = 0
+
+    def _learn_style(self, src):
+        """Sau khi dịch được vài chục đoạn: chọn vài cặp EN/VI đạt kiểm tra làm mẫu văn phong,
+        đưa vào mọi lô sau để giọng văn, đại từ, xưng hô thống nhất xuyên suốt sách."""
+        if self.style_samples or len(self.cache) < 40:
+            return
+        g = self.glossary or {}
+        names = self._names()
+        cands = []
+        for k, h in src.items():
+            if k not in self.cache:
+                continue
+            e, v = plain(h), plain(self.cache[k])
+            if not 140 <= len(e) <= 420 or find_issues(h, self.cache[k], names, g.get("terms", []),
+                                                      g.get("people", []), g.get("places", [])):
+                continue
+            cands.append((k, e, v, bool(QUOTED.search(e))))
+        if len(cands) < 4:
+            return
+        talk = [c for c in cands if c[3]][:2]
+        rest = [c for c in cands if not c[3]]
+        step = max(1, len(rest) // 3)
+        pick = talk + rest[::step][:3]
+        self.style_samples = [{"en": e, "vi": v} for _, e, v, _ in pick]
+        self._save(self.style_path, self.style_samples)
+        self.log(f"Đã chọn {len(self.style_samples)} đoạn mẫu để giữ thống nhất văn phong.")
 
     @staticmethod
     def _load(path, default):
@@ -726,10 +843,12 @@ class Pipeline:
                     raise
         if not isinstance(g, dict):
             raise RuntimeError("Glossary không hợp lệ")
-        for key in ("places", "orgs"):       # ép quy tắc tên riêng ở phía code
-            for item in g.get(key, []):
-                if isinstance(item, dict) and item.get("en"):
-                    item["vi"] = item["en"]
+        for item in g.get("orgs", []):       # tổ chức, công ty, sản phẩm: giữ nguyên tiếng Anh
+            if isinstance(item, dict) and item.get("en"):
+                item["vi"] = item["en"]
+        for item in g.get("places", []):     # địa danh: bảng geo_vi.json ưu tiên hơn model
+            if isinstance(item, dict) and item.get("en"):
+                item["vi"] = GEO_L.get(item["en"].strip().lower()) or item.get("vi") or item["en"]
         g["profile"] = st["profile"]
         g["version"] = GLOSSARY_VERSION
         self.glossary = g
@@ -794,10 +913,12 @@ class Pipeline:
             "style_guide": g.get("style_guide", ""),
             "addressing": g.get("addressing", ""),
             "profile": g.get("profile", {}),
+            "style_samples": getattr(self, "style_samples", []),
             "people": people,
             "relations": [r for r in g.get("relations", [])
                           if name_hit(r.get("a"), text) and name_hit(r.get("b"), text)],
-            "places": [p for p in g.get("places", []) if name_hit(p.get("en"), text)],
+            "places": merge_places([p for p in g.get("places", []) if name_hit(p.get("en"), text)],
+                                   text),
             "orgs": [p for p in g.get("orgs", []) if name_hit(p.get("en"), text)],
             "terms": [t for t in g.get("terms", []) if (t.get("en") or "").lower() in low],
         }
@@ -864,6 +985,7 @@ class Pipeline:
         all_items = self.ep.all_items()
         total_all = len(all_items)
         todo = [it for it in all_items if it[0] not in self.cache]
+        src_all = {k: h for k, h, _ in all_items}
         done = total_all - len(todo)
         tail = ""
         failed = 0
@@ -879,6 +1001,7 @@ class Pipeline:
             done += len(res)
             tail = " ".join(plain(self.cache[k]) for k, _, _ in batch if k in self.cache)
             self._save(self.cache_path, self.cache)
+            self._learn_style(src_all)
         self.failed = failed
         self.progress("translate", done / max(total_all, 1), f"Dịch xong {done}/{total_all} đoạn")
 
@@ -886,7 +1009,8 @@ class Pipeline:
     def _names(self):
         g = self.glossary or {}
         names = [p.get("en", "") for p in g.get("people", [])]
-        names += [p.get("en", "") for p in g.get("places", [])]
+        names += [p.get("en", "") for p in g.get("places", [])
+                  if (p.get("vi") or "").lower() == (p.get("en") or "").lower()]
         names += [p.get("en", "") for p in g.get("orgs", [])]
         return [n for n in names if n]
 
@@ -916,12 +1040,15 @@ class Pipeline:
         names = self._names()
         g = self.glossary or {}
         terms, people = g.get("terms", []), g.get("people", [])
+        places = list(g.get("places", []))
+        have = {(p.get("en") or "").lower() for p in places}
+        places += [{"en": k, "vi": v} for k, v in GEO.items() if k.lower() not in have]
 
         def check_all():
             found = {}
             for k, h in src.items():
                 if k in self.cache:
-                    iss = find_issues(h, self.cache[k], names, terms, people)
+                    iss = find_issues(h, self.cache[k], names, terms, people, places)
                     if iss:
                         found[k] = iss
             return found
