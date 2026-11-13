@@ -1,0 +1,4 @@
+google-genai
+beautifulsoup4
+lxml
+streamlit
