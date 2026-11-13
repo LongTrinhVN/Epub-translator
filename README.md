@@ -22,3 +22,8 @@ Mở http://localhost:8501.
 ## Chọn model và hạn mức
 
 App có bảng hạn mức các model miễn phí ở thanh bên. Model mặc định là `gemini-3.1-flash-lite` vì có 500 yêu cầu mỗi ngày. Có thể đổi model giữa chừng: glossary chỉ được tạo một lần, nên sau khi quét xong bạn có thể dừng, đổi model và bấm Tiếp tục.
+
+## Địa danh, đơn vị, văn phong
+- `geo_vi.json`: bảng tên địa lý tiếng Việt (Hoa Kỳ, Châu Á, Úc, Đài Loan...). Tự thêm dòng `"English": "Tiếng Việt"` để sửa. Địa danh không có trong bảng: dùng tên Việt thông dụng nếu có, không thì giữ nguyên (Hungary). Nhớ đẩy cả file này lên GitHub cùng `core.py`.
+- Mọi đơn vị Anh-Mỹ (mile, foot, inch, pound, °F...) được đổi sang hệ mét; QA báo lỗi `don_vi` nếu còn sót.
+- Sau ~40 đoạn đầu, tool chọn vài đoạn dịch đạt chuẩn làm mẫu văn phong (`style_samples.json`), gửi kèm các lô sau.
