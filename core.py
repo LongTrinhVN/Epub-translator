@@ -99,24 +99,68 @@ def merge_entities(a: dict, b: dict) -> dict:
     return out
 
 
+QUOTED = re.compile(r"[“\"]([^”\"]{4,})[”\"]")
+YEAR = re.compile(r"\b(?:1[0-9]{3}|20[0-9]{2})\b")
+
+
+def looks_like_reference(e: str) -> bool:
+    """Dòng chú thích/tài liệu tham khảo: nhiều tên riêng + có năm + nhiều dấu phẩy."""
+    words = e.split()
+    if len(words) < 6:
+        return False
+    caps = sum(1 for w in words if w[:1].isupper())
+    return bool(YEAR.search(e)) and e.count(",") >= 2 and caps / len(words) >= 0.3
+
+
+def name_missing(name: str, e: str, v: str) -> bool:
+    """Tên có trong bản gốc nhưng không còn trong bản dịch.
+    Chấp nhận khi tác giả/bản dịch chỉ dùng họ (vd 'Grove' thay cho 'Andy Grove')."""
+    n = name.strip()
+    if len(n) <= MAX_NAME_LEN_SKIP:
+        return False
+    if n in e:
+        if n in v:
+            return False
+        last = n.split()[-1]
+        return not (len(last) > 3 and re.search(r"\b" + re.escape(last) + r"\b", v))
+    parts = n.split()
+    if len(parts) > 1:
+        last = parts[-1]
+        if len(last) > 3 and re.search(r"\b" + re.escape(last) + r"\b", e):
+            return re.search(r"\b" + re.escape(last) + r"\b", v) is None
+    return False
+
+
 def find_issues(en_html: str, vi_html: str, names: list) -> list:
-    """Trả về danh sách lỗi (chuỗi mô tả bằng tiếng Việt). Rỗng nghĩa là đạt."""
+    """Trả về danh sách mã lỗi dạng 'loai: mô tả'. Rỗng nghĩa là đạt."""
     e, v = plain(en_html), plain(vi_html)
-    issues = []
     if not v:
-        return ["bản dịch rỗng"]
-    if e == v and len(e) >= MIN_SAME_LEN and len(STOP_EN.findall(e)) >= 3:
-        issues.append("còn nguyên tiếng Anh, chưa dịch")
-    n_vi = len(STOP_EN.findall(v))
-    if n_vi >= 4 and n_vi / max(1, len(v.split())) > 0.06:
-        issues.append("còn nhiều từ tiếng Anh xen lẫn")
+        return ["rong: bản dịch rỗng"]
+    issues = []
+    ref = looks_like_reference(e)
+    if not ref:
+        if e == v and len(e) >= MIN_SAME_LEN and len(STOP_EN.findall(e)) >= 3:
+            issues.append("chua_dich: còn nguyên tiếng Anh, chưa dịch")
+        else:
+            # bỏ các đoạn trích đặt trong ngoặc kép mà bản gốc cũng có nguyên văn (tên sách, tiêu đề)
+            v2 = v
+            for q in QUOTED.findall(v):
+                if q in e:
+                    v2 = v2.replace(q, " ")
+            n_vi = len(STOP_EN.findall(v2))
+            if n_vi >= 4 and n_vi / max(1, len(v2.split())) > 0.06:
+                issues.append("tieng_anh: còn nhiều từ tiếng Anh xen lẫn")
     ne = Counter(re.findall(r"\d+", e))
     nv = Counter(re.findall(r"\d+", v))
-    if ne != nv:
-        issues.append("số liệu hoặc năm không khớp bản gốc (không được đổi số, năm, đơn vị)")
-    missing = [n for n in names if len(n) > MAX_NAME_LEN_SKIP and n in e and n not in v]
+    lost = [k for k in ne if nv[k] < ne[k]]
+    invented = [k for k in nv if len(k) >= 3 and nv[k] > ne[k]]
+    if lost or invented:
+        issues.append("so_lieu: số/năm không khớp bản gốc (không được đổi, bỏ hay thêm số, năm, đơn vị): "
+                      + ", ".join((lost + invented)[:6]))
+    missing = [n for n in names if n and n.strip() and name_missing(n, e, v)]
     if missing:
-        issues.append("tên riêng bị dịch hoặc phiên âm, phải giữ nguyên: " + ", ".join(missing[:6]))
+        issues.append("ten_rieng: tên riêng bị dịch hoặc phiên âm, phải giữ nguyên: "
+                      + ", ".join(missing[:6]))
     return issues
 
 
@@ -416,13 +460,12 @@ def translate_system(g):
 # --------------------------------------------------------------------------- Pipeline
 class Pipeline:
     def __init__(self, epub_bytes, api_key, model, workdir, mode="vi", rpm=5,
-                 batch_chars=20000, progress=None, log=print, stop_event=None, qa_rounds=2):
+                 batch_chars=20000, progress=None, log=print, stop_event=None):
         self.ep = Epub(epub_bytes)
         self.dir = Path(workdir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.mode = mode
         self.batch_chars = batch_chars
-        self.qa_rounds = qa_rounds
         self.progress = progress or (lambda stage, frac, msg: None)
         self.log = log
         self.stop = stop_event or threading.Event()
@@ -629,6 +672,7 @@ class Pipeline:
         return [n for n in names if n]
 
     def qa(self):
+        """Đúng 1 vòng: quét hết -> dịch lại đúng các đoạn lỗi (kèm mô tả lỗi) -> kiểm tra lại để báo cáo."""
         src = {k: h for k, h, _ in self.ep.all_items()}
         names = self._names()
 
@@ -641,37 +685,33 @@ class Pipeline:
                         found[k] = iss
             return found
 
-        for rnd in range(self.qa_rounds):
-            if self.stop.is_set():
-                raise Stopped()
-            issues = check_all()
-            self.log(f"QA vòng {rnd + 1}: {len(issues)} đoạn chưa đạt")
-            if not issues:
-                break
-            self.progress("qa", rnd / max(self.qa_rounds, 1), f"Dịch lại {len(issues)} đoạn lỗi...")
+        self.progress("qa", 0.0, "QA: đang quét lỗi toàn bộ bản dịch...")
+        issues = check_all()
+        by_type = Counter(i.split(":")[0] for v in issues.values() for i in v)
+        self.log(f"QA: tìm thấy {len(issues)} đoạn lỗi. Theo loại: {dict(by_type)}")
+        total = len(issues)
+        done = 0
+        if total:
             redo = [(k, src[k], "html") for k in issues]
             for batch in self._batches(redo):
                 if self.stop.is_set():
                     raise Stopped()
                 keys = [k for k, _, _ in batch]
+                self.progress("qa", done / total, f"QA: đang sửa {done}/{total} đoạn lỗi")
                 res = self._translate_items(batch, "",
                                             notes={k: issues[k] for k in keys},
                                             prev={k: self.cache[k] for k in keys if k in self.cache})
                 for k, v in res.items():
                     self.cache[k] = v
+                done += len(batch)
                 self._save(self.cache_path, self.cache)
-
         final = check_all()
-        report = []
-        for k, iss in final.items():
-            report.append({
-                "issues": iss,
-                "en_preview": plain(src[k])[:160],
-                "vi_preview": plain(self.cache.get(k, ""))[:160],
-            })
+        fixed = total - len(final)
+        report = [{"issues": iss, "en_preview": plain(src[k])[:160],
+                   "vi_preview": plain(self.cache.get(k, ""))[:160]} for k, iss in final.items()]
         self._save(self.qa_path, report)
-        self.log(f"QA xong: còn {len(final)} đoạn chưa đạt, chi tiết trong qa_report.json")
-        self.progress("qa", 1.0, f"QA xong: {len(final)} đoạn cần xem lại")
+        self.log(f"QA xong: đã sửa {fixed}/{total}, còn {len(final)} đoạn chưa đạt (xem qa_report.json)")
+        self.progress("qa", 1.0, f"QA xong: sửa {fixed}/{total}, còn {len(final)} đoạn cần xem lại")
 
     # ---- 4) build
     def build(self, mode=None) -> bytes:
