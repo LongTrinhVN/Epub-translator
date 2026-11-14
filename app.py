@@ -65,14 +65,14 @@ class Job:
     def progress(self, stage, frac, msg):
         self.stage, self.frac, self.msg = stage, frac, msg
 
-    def start(self, data, key, model, mode, rpm, batch, wd):
+    def start(self, data, key, model, mode, rpm, batch, wd, polish=False):
         self.stop = threading.Event()
         self.status, self.error = "running", ""
 
         def target():
             try:
                 self.pipe = core.Pipeline(data, key, model, wd, mode, rpm, batch,
-                                          self.progress, self.log, self.stop)
+                                          self.progress, self.log, self.stop, polish=polish)
                 self.pipe.run()
                 self.status = "done"
             except core.QuotaExhausted as e:
@@ -151,6 +151,10 @@ with st.sidebar:
                              help="Tắt thì bạn vẫn tiếp tục được sau này. Bật thì sau khi bấm tải EPUB hoàn chỉnh, "
                                   "mọi dữ liệu của phiên bị xoá.")
 
+    polish = st.checkbox("Biên tập văn phong (mượt và tự nhiên hơn)", value=True,
+                         help="Thêm một lượt viết lại sau khi dịch để câu văn mượt, đúng nhịp và năng lượng của tác giả. "
+                              "Tốn thêm khoảng một lượt yêu cầu cho mỗi lô, nên chậm hơn và dùng nhiều hạn mức hơn.")
+
     with st.expander("Bảng hạn mức model miễn phí"):
         st.markdown("| Model | RPM | RPD | Ghi chú |\n|---|---|---|---|\n" + "\n".join(
             f"| {k} | {r} | {d} | {n} |" for k, r, _, d, n in FREE_LIMITS))
@@ -196,7 +200,7 @@ if up:
         else "Bắt đầu dịch"
     b1, b2 = st.columns(2)
     if b1.button(label, disabled=running or not (api_key and model), type="primary"):
-        job.start(data, api_key, model, mode, rpm, batch, wd)
+        job.start(data, api_key, model, mode, rpm, batch, wd, polish)
         st.rerun()
     if b2.button("Dừng", disabled=not running):
         job.stop.set()
