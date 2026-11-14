@@ -669,6 +669,27 @@ ADDRESSING_RULES = (
     "- Generic 'you' addressed to the reader: follow the addressing rules below.\n")
 
 
+def polish_system(g):
+    return (
+        "You are a senior Vietnamese literary editor. Each item has the English source ('html') and a "
+        "draft Vietnamese translation ('previous_translation'). Rewrite the draft so it reads as if "
+        "written by a gifted Vietnamese author: natural, smooth, rhythmic, with the same tempo, tone, "
+        "humour, irony and energy as the English author. Fix stiff calques and awkward word order. "
+        "Check meaning against the source and fix any mistranslation.\n"
+        "DO NOT change: HTML tags/attributes, ⟦k⟧ markers (copy each once), numbers, units, proper nouns, "
+        "the Vietnamese rendering of every TERM, any pronoun or address term in the tables below, or the "
+        "facts. Do not add or remove information. If the draft is already good, return it unchanged.\n"
+        "Return ONLY JSON: [{\"id\": <same id>, \"vi\": <final HTML fragment>}].\n\n"
+        "AUTHOR'S VOICE / STYLE GUIDE\n" + str(g.get("style_guide", "")) + "\n\n"
+        "ADDRESSING RULES\n" + str(g.get("addressing", "")) + "\n\n"
+        "PEOPLE TABLE\n" + json.dumps(g.get("people", []), ensure_ascii=False) + "\n\n"
+        "RELATIONS TABLE\n" + json.dumps(g.get("relations", []), ensure_ascii=False) + "\n\n"
+        "NAMES TABLE (en -> vi)\n" +
+        json.dumps(g.get("places", []) + g.get("orgs", []), ensure_ascii=False) + "\n\n"
+        "TERMS TABLE\n" + json.dumps(g.get("terms", []), ensure_ascii=False) +
+        style_block(g.get("style_samples")))
+
+
 def style_block(samples):
     if not samples:
         return ""
@@ -686,7 +707,10 @@ def translate_system(g):
         "INPUT FORMAT\n"
         "- 'items': each has 'id', 'html' (the source fragment), and optionally 'previous_translation' "
         "and 'problems' (a previous attempt that failed quality checks; fix exactly those problems).\n"
-        "- 'context_previous_translation': only for continuity. Do NOT translate or return it.\n\n"
+        "- 'context_previous_translation': recent paragraphs as {en, vi} pairs, only for continuity of tone, "
+        "pronouns and terms. Do NOT translate or return them.\n"
+        "- 'context_next_source': the English that follows this batch, so sentences and quotes that continue "
+        "into it are read correctly. Do NOT translate or return it.\n\n"
         "STRICT RULES\n"
         "1. Keep ALL HTML tags and attributes exactly as they are (same tags, same order, same "
         "attributes). Translate only the visible text between tags. Keep entities such as &amp; as they are.\n"
@@ -714,6 +738,14 @@ def translate_system(g):
         "is approximate; do not give false precision). Units already metric (nanometre, mm, km, kg) stay. "
         "Do not leave 'mile', 'foot', 'inch', 'pound', 'ounce', 'gallon', 'acre' or '°F' in the output.\n"
         "8. Do not leave English words in the Vietnamese text except proper nouns and acronyms.\n"
+        "8b. NATURAL VIETNAMESE: translate the meaning and the effect, not the English word order. Read each "
+        "sentence, then say it the way a gifted Vietnamese writer would. Re-cut long English sentences into "
+        "Vietnamese rhythm; avoid calques (overusing 'được/bị', 'của', 'những', 'một', stacked relative "
+        "clauses, 'điều mà', 'việc mà'). Prefer active, concrete verbs; drop pronouns Vietnamese does not need.\n"
+        "8c. AUTHOR'S ENERGY: reproduce the author's tempo and attitude. Keep short punchy sentences short, "
+        "keep rhetorical questions, irony, understatement, humour, suspense and dry asides alive; do not "
+        "flatten them into neutral report language, and do not make them more flowery than the source. Match "
+        "the register of every quote (casual speech stays casual, official language stays formal).\n"
         "9. Return ONLY JSON: an array [{\"id\": <same id>, \"vi\": <translated HTML fragment>}] covering "
         "every item.\n\n"
         "AUTHOR'S VOICE / STYLE GUIDE\n" + str(g.get("style_guide", "")) + "\n"
@@ -758,11 +790,12 @@ def merge_places(places, text):
 
 class Pipeline:
     def __init__(self, epub_bytes, api_key, model, workdir, mode="vi", rpm=5,
-                 batch_chars=20000, progress=None, log=print, stop_event=None):
+                 batch_chars=20000, progress=None, log=print, stop_event=None, polish=False):
         self.ep = Epub(epub_bytes)
         self.dir = Path(workdir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.mode = mode
+        self.do_polish = polish
         self.batch_chars = batch_chars
         self.progress = progress or (lambda stage, frac, msg: None)
         self.log = log
@@ -951,7 +984,13 @@ class Pipeline:
                 entry["problems"] = notes[k]
             payload_items.append(entry)
         payload = {"context_previous_translation": ctx, "items": payload_items}
-        prompt = "TASK: TRANSLATE\n" + json.dumps(payload, ensure_ascii=False)
+        nxt = getattr(self, "_next_ctx", "")
+        if nxt:
+            payload["context_next_source"] = nxt
+        polishing = getattr(self, "_polishing", False)
+        if polishing:
+            system = polish_system(self._glossary_for(text))
+        prompt = ("TASK: POLISH\n" if polishing else "TASK: TRANSLATE\n") + json.dumps(payload, ensure_ascii=False)
         try:
             out = self.g.json(system, prompt)
             if isinstance(out, dict):
@@ -986,24 +1025,65 @@ class Pipeline:
         total_all = len(all_items)
         todo = [it for it in all_items if it[0] not in self.cache]
         src_all = {k: h for k, h, _ in all_items}
+        order = {k: i for i, (k, _, _) in enumerate(all_items)}
         done = total_all - len(todo)
-        tail = ""
+        tail = []
         failed = 0
         for batch in self._batches(todo):
             if self.stop.is_set():
                 raise Stopped()
             self.progress("translate", done / max(total_all, 1),
                           f"Đang dịch: {done}/{total_all} đoạn")
-            res = self._translate_items(batch, tail[-1200:])
+            last = order[batch[-1][0]]
+            self._next_ctx = " ".join(plain(h) for _, h, _ in all_items[last + 1:last + 3])[:900]
+            res = self._translate_items(batch, tail)
             for k, v in res.items():
                 self.cache[k] = v
             failed += len(batch) - len(res)
             done += len(res)
-            tail = " ".join(plain(self.cache[k]) for k, _, _ in batch if k in self.cache)
+            tail = [{"en": plain(h)[:400], "vi": plain(self.cache[k])[:500]}
+                    for k, h, _ in batch if k in self.cache and len(plain(h)) > 60][-3:] or tail
             self._save(self.cache_path, self.cache)
             self._learn_style(src_all)
         self.failed = failed
         self.progress("translate", done / max(total_all, 1), f"Dịch xong {done}/{total_all} đoạn")
+
+    # ---- 2b) biên tập văn phong (tuỳ chọn, tốn thêm ~1 lượt yêu cầu cho mỗi lô)
+    def polish(self):
+        src = {k: h for k, h, _ in self.ep.all_items()}
+        done_path = self.dir / "polished.json"
+        done = set(self._load(done_path, []))
+        g = self.glossary or {}
+        names = self._names()
+        todo = [(k, src[k], "html") for k in src if k in self.cache and k not in done
+                and len(plain(src[k])) >= 80]
+        total = len(todo)
+        n = 0
+        kept = 0
+        self._polishing = True
+        try:
+            for batch in self._batches(todo):
+                if self.stop.is_set():
+                    raise Stopped()
+                self.progress("polish", n / max(total, 1), f"Biên tập văn phong: {n}/{total} đoạn")
+                keys = [k for k, _, _ in batch]
+                self._next_ctx = ""
+                res = self._translate_items(batch, "", prev={k: self.cache[k] for k in keys})
+                for k, v in res.items():
+                    old, h = self.cache[k], src[k]
+                    # chỉ nhận bản biên tập nếu không phát sinh lỗi mới (số liệu, tên, thuật ngữ, đại từ)
+                    chk = lambda x: find_issues(h, x, names, g.get("terms", []), g.get("people", []),
+                                                g.get("places", []))
+                    if plain(v) and (not chk(v) or chk(old)):
+                        self.cache[k] = v
+                        kept += 1
+                done.update(keys)
+                n += len(batch)
+                self._save(self.cache_path, self.cache)
+                self._save(done_path, sorted(done))
+        finally:
+            self._polishing = False
+        self.progress("polish", 1.0, f"Biên tập xong: {kept}/{total} đoạn được viết lại")
 
     # ---- 3) QA (đúng 1 vòng)
     def _names(self):
@@ -1141,4 +1221,6 @@ class Pipeline:
     def run(self):
         self.scan()
         self.translate()
+        if self.do_polish:
+            self.polish()
         self.qa()
