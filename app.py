@@ -166,9 +166,11 @@ with st.sidebar:
 
     out_fmt = st.radio("Định dạng xuất", ["EPUB", "PDF", "EPUB + PDF"],
                        help="PDF được dựng từ bản dịch hoàn chỉnh, khổ nhỏ để đọc trên điện thoại và tablet.")
-    pdf_pages = st.checkbox("PDF: hiện số trang in gốc ⟨123⟩ ở lề", value=True,
-                            help="Chỉ có tác dụng khi file có mốc trang in (page-list).")
-    pdf_size_label = st.selectbox("PDF: khổ trang", list(PDF_SIZES))
+    pdf_pages, pdf_size_label = True, list(PDF_SIZES)[0]
+    if out_fmt != "EPUB":
+        pdf_pages = st.checkbox("PDF: hiện số trang in gốc ⟨123⟩ ở lề", value=True,
+                                help="Chỉ có tác dụng khi file có mốc trang in (page-list).")
+        pdf_size_label = st.selectbox("PDF: khổ trang", list(PDF_SIZES))
 
     with st.expander("Bảng hạn mức model miễn phí"):
         st.markdown("| Model | RPM | RPD | Ghi chú |\n|---|---|---|---|\n" + "\n".join(
