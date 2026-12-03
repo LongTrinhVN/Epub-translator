@@ -1,5 +1,7 @@
 """Giao diện web: streamlit run app.py  (chạy local hoặc deploy Streamlit Community Cloud)
 
+Nhận EPUB hoặc PDF (có lớp chữ), xuất EPUB và/hoặc PDF.
+
 Mỗi phiên làm việc có một mã ngẫu nhiên riêng (nằm trong đường link, tham số ?s=...) và một thư mục
 riêng work/<mã>/<sách>/. Người khác không dùng chung dữ liệu, kể cả khi tải đúng cùng một file EPUB.
 Mở lại đúng đường link đó để nối lại phiên (kể cả sau khi đóng trình duyệt).
@@ -17,6 +19,12 @@ import streamlit as st
 
 import core
 
+try:
+    import docs_io
+    DOCS_ERR = ""
+except Exception as _e:  # thiếu pymupdf: vẫn dùng được EPUB
+    docs_io, DOCS_ERR = None, str(_e)
+
 st.set_page_config(page_title="Dịch EPUB Anh → Việt", page_icon="📘", layout="centered")
 WORK = Path("work")
 
@@ -33,6 +41,7 @@ FREE_LIMITS = [
     ("2.5-flash-lite", 10, 250_000, 20, "Sắp bị ngừng hỗ trợ, không nên dùng"),
 ]
 DEFAULT_RPM = 12
+PDF_SIZES = {"Điện thoại và tablet (110 × 176 mm)": (110, 176), "Tablet lớn (A5, 148 × 210 mm)": (148, 210)}
 SID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -146,7 +155,7 @@ with st.sidebar:
                     help="Đặt thấp hơn hạn mức RPM của model.")
     batch = st.slider("Kích thước mỗi lô (ký tự)", 5000, 40000, 20000, 1000,
                       help="Lô lớn = ít yêu cầu hơn nhưng dễ lỗi JSON hơn.")
-    auto_purge = st.checkbox("Tự xoá dữ liệu trên máy chủ sau khi tải EPUB (chỉ khi đã dịch 100%)",
+    auto_purge = st.checkbox("Tự xoá dữ liệu trên máy chủ sau khi tải file (chỉ khi đã dịch 100%)",
                              value=False,
                              help="Tắt thì bạn vẫn tiếp tục được sau này. Bật thì sau khi bấm tải EPUB hoàn chỉnh, "
                                   "mọi dữ liệu của phiên bị xoá.")
@@ -155,21 +164,47 @@ with st.sidebar:
                          help="Thêm một lượt viết lại sau khi dịch để câu văn mượt, đúng nhịp và năng lượng của tác giả. "
                               "Tốn thêm khoảng một lượt yêu cầu cho mỗi lô, nên chậm hơn và dùng nhiều hạn mức hơn.")
 
+    out_fmt = st.radio("Định dạng xuất", ["EPUB", "PDF", "EPUB + PDF"],
+                       help="PDF được dựng từ bản dịch hoàn chỉnh, khổ nhỏ để đọc trên điện thoại và tablet.")
+    pdf_pages = st.checkbox("PDF: hiện số trang in gốc ⟨123⟩ ở lề", value=True,
+                            help="Chỉ có tác dụng khi file có mốc trang in (page-list).")
+    pdf_size_label = st.selectbox("PDF: khổ trang", list(PDF_SIZES))
+
     with st.expander("Bảng hạn mức model miễn phí"):
         st.markdown("| Model | RPM | RPD | Ghi chú |\n|---|---|---|---|\n" + "\n".join(
             f"| {k} | {r} | {d} | {n} |" for k, r, _, d, n in FREE_LIMITS))
         st.caption("Số liệu lấy từ ảnh chụp Google AI Studio. Kiểm tra lại trước khi dùng.")
 
-up = st.file_uploader("Tải file EPUB lên", type=["epub"])
+up = st.file_uploader("Tải file EPUB hoặc PDF lên", type=["epub", "pdf"])
 c_up, g_up = st.columns(2)
 extra = c_up.file_uploader("(Tuỳ chọn) cache.json để tiếp tục", type=["json"])
 extra_g = g_up.file_uploader("(Tuỳ chọn) glossary.json để tiếp tục", type=["json"])
 
 if up:
-    data = up.getvalue()
-    fid = hashlib.sha1(data).hexdigest()[:12]
+    raw = up.getvalue()
+    fid = hashlib.sha1(raw).hexdigest()[:12]
     wd = WORK / sid / fid          # thư mục riêng của phiên, không dùng chung với ai
     wd.mkdir(parents=True, exist_ok=True)
+    is_pdf = up.name.lower().endswith(".pdf") or raw[:5] == b"%PDF-"
+    convert_rep = None
+    if is_pdf:
+        if docs_io is None:
+            st.error(f"Chưa cài được thư viện đọc PDF (pymupdf): {DOCS_ERR}")
+            st.stop()
+        src_p, rep_p = wd / "source.epub", wd / "convert_report.json"
+        if not src_p.exists():
+            with st.spinner("Đang chuyển PDF sang EPUB (tách chữ, tiêu đề, bảng, hình, mục lục, số trang)..."):
+                try:
+                    epub_bytes, rep = docs_io.pdf_to_epub(raw, fallback_title=Path(up.name).stem.replace("_", " "))
+                except Exception as e:  # noqa
+                    st.error(f"Không chuyển được PDF: {e}")
+                    st.stop()
+            src_p.write_bytes(epub_bytes)
+            rep_p.write_text(json.dumps(rep, ensure_ascii=False), encoding="utf-8")
+        data = src_p.read_bytes()
+        convert_rep = json.loads(rep_p.read_text(encoding="utf-8"))
+    else:
+        data = raw
     for upl, fname in ((extra, "cache.json"), (extra_g, "glossary.json")):
         if upl is not None and not (wd / fname).exists():
             try:
@@ -180,6 +215,18 @@ if up:
     jobs = get_jobs()
     job = jobs.setdefault((sid, fid), Job())
 
+    if convert_rep:
+        with st.expander("Kết quả chuyển PDF sang EPUB", expanded=True):
+            r = convert_rep
+            st.write(f"{r['pages']} trang → {r['chapters']} chương, {r['toc_entries']} mục lục từ PDF, "
+                     f"{r['tables']} bảng, {r['images']} hình, {r['formulas']} công thức và {r['figures']} biểu đồ "
+                     f"(công thức và biểu đồ giữ dạng ảnh, không dịch). Số trang in: {r['page_labels']}.")
+            for w in r.get("warnings", []):
+                st.warning(w)
+            st.caption("Chuyển đổi từ PDF luôn có sai số (đặc biệt bảng, công thức, ghi chú cuối trang, bố cục nhiều "
+                       "cột). Nên mở thử EPUB gốc đã chuyển trước khi dịch cả cuốn.")
+            st.download_button("⬇️ Tải EPUB chuyển từ PDF (chưa dịch)", data,
+                               file_name=Path(up.name).stem + ".epub", mime="application/epub+zip")
     try:
         probe = core.Epub(data)
         c1, c2, c3 = st.columns(3)
@@ -225,14 +272,42 @@ if up:
         done = sum(1 for k, _, _ in probe.all_items() if k in cache)
         st.write(f"Đã dịch {done}/{total} đoạn.")
         if not running:
-            out = probe.build(cache, mode)
-            name = Path(up.name).stem + (".vi.epub" if mode == "vi" else ".bilingual.epub")
+            stem = Path(up.name).stem
+            suffix = ".vi" if mode == "vi" else ".bilingual"
             complete = done == total
-            st.download_button(
-                "⬇️ Tải EPUB" + ("" if complete else " (một phần, đoạn chưa dịch còn tiếng Anh)"),
-                out, file_name=name, mime="application/epub+zip",
-                on_click=(purge if (auto_purge and complete) else None),
-                args=((sid,) if (auto_purge and complete) else None))
+            part = "" if complete else " (một phần, đoạn chưa dịch còn tiếng Anh)"
+            want_epub = out_fmt in ("EPUB", "EPUB + PDF")
+            want_pdf = out_fmt in ("PDF", "EPUB + PDF")
+            auto = auto_purge and complete and out_fmt != "EPUB + PDF"
+            if want_epub:
+                st.download_button(
+                    "⬇️ Tải EPUB" + part, probe.build(cache, mode), file_name=stem + suffix + ".epub",
+                    mime="application/epub+zip",
+                    on_click=(purge if (auto and out_fmt == "EPUB") else None),
+                    args=((sid,) if (auto and out_fmt == "EPUB") else None))
+            if want_pdf:
+                w_mm, h_mm = PDF_SIZES[pdf_size_label]
+                pdf_p = wd / f"out_{mode}_{int(pdf_pages)}_{w_mm}.pdf"
+                fresh = pdf_p.exists() and pdf_p.stat().st_mtime >= cache_p.stat().st_mtime
+                if not fresh:
+                    if st.button("📄 Tạo PDF (vài chục giây đến vài phút)"):
+                        with st.spinner("Đang dựng PDF..."):
+                            try:
+                                pdf = docs_io.epub_to_pdf(probe.build(cache, mode), pdf_pages, (w_mm, h_mm))
+                                pdf_p.write_bytes(pdf)
+                            except Exception as e:  # noqa
+                                st.error(f"Không tạo được PDF: {e}")
+                            else:
+                                st.rerun()
+                else:
+                    st.download_button(
+                        "⬇️ Tải PDF" + part, pdf_p.read_bytes(), file_name=stem + suffix + ".pdf",
+                        mime="application/pdf",
+                        on_click=(purge if (auto and out_fmt == "PDF") else None),
+                        args=((sid,) if (auto and out_fmt == "PDF") else None))
+            if auto_purge and out_fmt == "EPUB + PDF":
+                st.caption("Tự xoá dữ liệu chỉ hoạt động khi chọn một định dạng xuất. Với EPUB + PDF, hãy tải cả "
+                           "hai rồi bấm nút xoá ở cuối trang.")
             st.download_button("⬇️ Tải file tiến độ (cache.json)", cache_p.read_bytes(),
                                file_name="cache.json", mime="application/json")
     if gloss_p.exists() and not running:
@@ -259,4 +334,4 @@ elif (WORK / sid).exists():
               on_click=purge, args=(sid,))
 
 if not up:
-    st.info("Nhập API key ở thanh bên, chọn model, rồi tải EPUB lên.")
+    st.info("Nhập API key ở thanh bên, chọn model, rồi tải EPUB hoặc PDF lên.")

@@ -1,29 +1,105 @@
-# Dịch EPUB Anh -> Việt bằng Gemini
+# Dịch sách Anh → Việt bằng Gemini (EPUB và PDF)
 
-## A. Đưa lên Streamlit Community Cloud (miễn phí, dùng được mọi lúc trên điện thoại và laptop)
+Nhận **EPUB** hoặc **PDF có lớp chữ**, dịch bằng Gemini, xuất **EPUB** và/hoặc **PDF** (khổ điện thoại/tablet).
 
-1. Tạo một repo GitHub **riêng tư** (private), đưa 4 file `app.py`, `core.py`, `requirements.txt`, `.gitignore` lên đó (README này không bắt buộc).
-2. Vào https://share.streamlit.io, đăng nhập bằng GitHub, bấm **Create app** → **Deploy a public app from GitHub** hoặc chọn repo riêng tư nếu được cấp quyền.
-3. Chọn repo, nhánh `main`, file chính `app.py`, rồi bấm **Deploy**.
-4. Mở link Streamlit cấp cho app trên điện thoại. Nhập Gemini API key ngay trong app, không cần lưu key vào code.
+Điểm chính:
+- Tự quét toàn sách để lập bảng nhân vật (giới tính, đại từ), quan hệ xưng hô, địa danh, thuật ngữ; dịch nhất quán theo bảng đó.
+- Địa danh dùng tên Việt chuẩn (Hoa Kỳ, Châu Á, Úc...), tên người/công ty giữ nguyên; đơn vị Anh–Mỹ đổi sang hệ mét.
+- Ký hiệu và viết tắt (R&D, AT&T, C++, ™...) được bảo vệ bằng code, không để model làm rơi.
+- Giữ mốc trang in (page-list) để app đọc sách hiển thị số trang như bản in.
+- Một vòng QA có kiểm tra số liệu, tên riêng, thuật ngữ, đại từ, xưng hô, ký hiệu, đơn vị, đoạn thiếu ý; bước biên tập văn phong tuỳ chọn.
 
-Lưu ý khi dùng bản online:
-- App miễn phí sẽ ngủ khi không có người truy cập một thời gian. Đang dịch mà app ngủ thì tiến độ dừng, nhưng đã được lưu trong `cache.json`. Khi mở lại, tải `cache.json` lên và bấm Tiếp tục.
-- Thư mục `work/` trên máy chủ không lâu dài. Luôn tải `cache.json` và `glossary.json` về máy sau mỗi lần dịch.
-- Hạn mức gói miễn phí của Gemini vẫn áp dụng.
+---
 
-## B. Chạy trên laptop
+## 1. Các file cần có trong repo
 
-    pip install -r requirements.txt
-    streamlit run app.py
+| File | Vai trò |
+|---|---|
+| `app.py` | Giao diện Streamlit |
+| `core.py` | Quét, dịch, QA, dựng EPUB |
+| `docs_io.py` | PDF → EPUB và EPUB → PDF |
+| `geo_vi.json` | Bảng tên địa lý tiếng Việt (tự thêm dòng được) |
+| `keep_terms.json` | Ký hiệu/viết tắt phải giữ nguyên (tự thêm được) |
+| `requirements.txt` | Thư viện Python |
+| `packages.txt` | Thư viện hệ thống cho WeasyPrint (xuất PDF) |
+| `.gitignore` | Không đưa thư mục `work/` lên GitHub |
 
-Mở http://localhost:8501.
+Thiếu `packages.txt` thì app vẫn chạy, nhưng nút tạo PDF sẽ báo lỗi.
 
-## Chọn model và hạn mức
+## 2. Tạo app trên Streamlit Community Cloud (miễn phí)
 
-App có bảng hạn mức các model miễn phí ở thanh bên. Model mặc định là `gemini-3.1-flash-lite` vì có 500 yêu cầu mỗi ngày. Có thể đổi model giữa chừng: glossary chỉ được tạo một lần, nên sau khi quét xong bạn có thể dừng, đổi model và bấm Tiếp tục.
+1. **Tạo repo GitHub.** Vào github.com → *New repository* → đặt tên (ví dụ `Epub-translator`) → chọn **Private** → *Create*.
+2. **Đưa file lên.** Trong repo bấm *Add file → Upload files*, kéo đủ các file ở bảng trên (cả `geo_vi.json`, `keep_terms.json`, `packages.txt`) → *Commit changes*.
+3. **Triển khai.** Vào https://share.streamlit.io → đăng nhập bằng GitHub (cấp quyền cho repo riêng tư nếu được hỏi) → *Create app* → *Deploy a public app from GitHub*:
+   - Repository: repo vừa tạo; Branch: `main`; Main file path: `app.py`.
+   - Đặt *App URL* dễ nhớ.
+   - Bấm **Deploy** và chờ. Lần đầu lâu hơn vì cài PyMuPDF, WeasyPrint và các gói trong `packages.txt`.
+4. **Giới hạn người xem.** Trên Streamlit Cloud: *Share* của app → chọn *Only specific people can view* → thêm email của bạn (và người bạn muốn cho dùng).
+5. **Dùng.** Mở link trên điện thoại hoặc laptop, nhập Gemini API key ở thanh bên. Key chỉ nằm trong bộ nhớ phiên, không được lưu vào code hay file.
 
-## Địa danh, đơn vị, văn phong
-- `geo_vi.json`: bảng tên địa lý tiếng Việt (Hoa Kỳ, Châu Á, Úc, Đài Loan...). Tự thêm dòng `"English": "Tiếng Việt"` để sửa. Địa danh không có trong bảng: dùng tên Việt thông dụng nếu có, không thì giữ nguyên (Hungary). Nhớ đẩy cả file này lên GitHub cùng `core.py`.
-- Mọi đơn vị Anh-Mỹ (mile, foot, inch, pound, °F...) được đổi sang hệ mét; QA báo lỗi `don_vi` nếu còn sót.
-- Sau ~40 đoạn đầu, tool chọn vài đoạn dịch đạt chuẩn làm mẫu văn phong (`style_samples.json`), gửi kèm các lô sau.
+**Cập nhật code sau này:** sửa file trên GitHub (hoặc upload đè) → vào Streamlit Cloud → *Manage app* → *Reboot app*.
+
+**API key:** lấy tại Google AI Studio. Không dán key vào chat, README hay code. Nếu lỡ lộ, xoá key đó trong AI Studio và tạo key mới.
+
+## 3. Chạy trên laptop (không bắt buộc)
+
+```
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Mở http://localhost:8501. Muốn xuất PDF trên laptop cần cài thêm thư viện hệ thống của WeasyPrint (xem hướng dẫn cài đặt của WeasyPrint cho hệ điều hành của bạn; trên Windows cần GTK/Pango).
+
+## 4. Cách dùng
+
+1. Nhập API key, bấm *Tải danh sách model*, chọn model (mặc định `gemini-3.1-flash-lite` vì hạn mức ngày cao nhất ở gói miễn phí).
+2. Chọn *Đầu ra* (chỉ tiếng Việt hoặc song ngữ), *Định dạng xuất* (EPUB, PDF hoặc cả hai), có bật *Biên tập văn phong* hay không.
+3. Tải EPUB hoặc PDF lên.
+   - **PDF** được chuyển sang EPUB trước. App hiện kết quả chuyển (số chương, bảng, hình, công thức, nguồn số trang). Bạn có thể tải EPUB đó về mở thử trước khi dịch.
+4. Bấm *Bắt đầu dịch*. Có thể bấm *Dừng* và *Tiếp tục* bất cứ lúc nào; tiến độ lưu trong `cache.json`.
+5. Khi xong, tải EPUB; với PDF thì bấm *Tạo PDF* rồi tải.
+6. Tải thêm `glossary.json` và `qa_report.json` nếu muốn xem bảng thuật ngữ hoặc các đoạn QA còn nghi ngờ.
+
+### Dữ liệu và riêng tư
+- Mỗi phiên có mã riêng nằm trong link (`?s=...`) và thư mục riêng trên máy chủ; người khác không thấy dữ liệu của bạn. Hãy bookmark đúng link đang mở để nối lại sau, và không gửi link đó cho ai.
+- Thư mục trên Streamlit Cloud không lâu dài. Luôn tải `cache.json` và `glossary.json` về sau mỗi lần dịch.
+- Nút *Xoá toàn bộ dữ liệu* xoá bản dịch, glossary, tiến độ và nhật ký của phiên. Có thể bật *Tự xoá* sau khi tải file (chỉ khi dịch 100% và chọn một định dạng xuất).
+
+## 5. Chuyển đổi định dạng: làm được gì, giới hạn gì
+
+**PDF → EPUB** (cần PDF có lớp chữ, không phải bản scan):
+- Dựng EPUB3 có mục lục (từ outline của PDF, nếu không có thì từ tiêu đề nhận diện được), page-list và mốc trang in.
+- Số trang in lấy từ page labels của PDF; nếu không có thì từ số in ở chân trang; nếu cả hai không có thì dùng số thứ tự trang của file PDF (app cảnh báo).
+- Bỏ đầu trang/chân trang lặp, nối đoạn bị ngắt giữa hai trang, bỏ gạch nối cuối dòng.
+- Bảng có đường kẻ → `<table>` (dịch được); hình → ảnh; công thức và biểu đồ vector → ảnh (**không dịch được chữ trong ảnh**).
+- Ghi chú cuối trang được tách thành đoạn ghi chú đặt cuối trang, chưa liên kết ngược với chỗ trích dẫn.
+- Chuyển từ PDF luôn có sai số, nhất là bảng không kẻ đường, công thức phức tạp, bố cục nhiều cột lồng nhau. Bản scan cần OCR trước (công cụ này không có OCR).
+
+**EPUB → PDF:** khổ nhỏ hợp điện thoại và tablet (110 × 176 mm, hoặc A5), có trang tiêu đề, mục lục kèm số trang, bookmark, ảnh, bảng và (tuỳ chọn) số trang in gốc ⟨123⟩ ở lề. PDF không tự chảy chữ theo màn hình như EPUB; nếu đọc trên điện thoại, EPUB vẫn thoải mái hơn.
+
+**EPUB → EPUB:** giữ ảnh, CSS, mục lục, page-list; chỉ thay chữ.
+
+Kiểm tra: EPUB sinh ra từ PDF thử đã qua EPUBCheck không lỗi.
+
+## 6. Tuỳ chỉnh
+
+- **`geo_vi.json`:** thêm `"English": "Tiếng Việt"` cho tên địa lý bạn muốn dùng. Tên không có trong bảng: model dùng tên Việt thông dụng nếu có, không thì giữ nguyên (ví dụ Hungary).
+- **`keep_terms.json`:** thêm chuỗi vào mảng `keep` cho ký hiệu/viết tắt phải giữ nguyên. Các dạng như R&D, AT&T, C++, Intel® được tự nhận diện.
+- Sau khi sửa hai file này nhớ đẩy lên GitHub và reboot app.
+
+## 7. Hạn mức và chi phí
+
+Gói miễn phí của Gemini có giới hạn yêu cầu mỗi phút và mỗi ngày (bảng trong app lấy từ ảnh chụp Google AI Studio, có thể đã đổi). Dịch cả cuốn có thể mất nhiều ngày ở gói miễn phí; hết hạn mức thì app tạm dừng, tiến độ đã lưu, bấm *Tiếp tục* khi hạn mức được làm mới. *Biên tập văn phong* tốn thêm khoảng một lượt yêu cầu cho mỗi lô; tắt nếu cần tiết kiệm hạn mức.
+
+Streamlit Community Cloud cấp tài nguyên cố định cho mỗi app (bộ nhớ khoảng vài GB, theo tài liệu của Streamlit, có thể đổi). Một người dịch mỗi lần là ổn; nhiều người dịch sách lớn cùng lúc có thể làm app chậm hoặc khởi động lại.
+
+## 8. Xử lý sự cố
+
+| Triệu chứng | Cách xử lý |
+|---|---|
+| `ModuleNotFoundError: pymupdf` | `requirements.txt` thiếu `pymupdf`; thêm rồi reboot app |
+| Tạo PDF báo lỗi liên quan `pango`/`gobject` | Thiếu `packages.txt` hoặc sai nội dung; thêm file rồi reboot app |
+| PDF báo gần như không có lớp chữ | Đây là bản scan; cần OCR trước |
+| App ngủ giữa chừng | Mở lại đúng link phiên; bấm *Tiếp tục*. Nếu mất dữ liệu, tải `cache.json` và `glossary.json` đã lưu lên |
+| Dịch báo hết hạn mức | Chờ làm mới hạn mức hoặc đổi model rồi *Tiếp tục* |
+| App đọc sách không hiện số trang gốc | File phải có page-list (app hiện "Có page-list"). KOReader: bật số trang tham chiếu trong menu trang |

@@ -1,0 +1,4 @@
+{
+  "_note": "Danh sách ký hiệu/viết tắt/cụm PHẢI giữ nguyên khi dịch (ngoài các dạng tự nhận diện như R&D, AT&T, S&P, M&A, C++, thương hiệu có ™ ®). Thêm chuỗi vào 'keep' cho từng sách hoặc thói quen của bạn; phân biệt chữ hoa/thường.",
+  "keep": ["R&D", "Q&A", "M&A", "P&L", "S&P 500", "AT&T", "H&M", "B&B", "Ph.D.", "e.g.", "i.e."]
+}

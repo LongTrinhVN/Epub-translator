@@ -110,6 +110,77 @@ GROUPS = {"male": ["ông", "anh", "cậu"], "female": ["bà", "cô", "chị"]}
 AUDIT_MAX = 150
 
 
+# ---- ký hiệu / viết tắt phải giữ nguyên (R&D, AT&T, S&P, C++, ™, ®...): bảo vệ bằng code, kiểm tra ở QA
+def load_keep():
+    try:
+        with open(Path(__file__).with_name("keep_terms.json"), encoding="utf-8") as f:
+            return [k for k in json.load(f).get("keep", []) if isinstance(k, str) and k.strip()]
+    except Exception:
+        return []
+
+
+KEEP_LIST = load_keep()
+SYM_HTML = r"[A-Za-z0-9]+(?:(?:&amp;|\+)[A-Za-z0-9]+)+|(?<![\w])[A-Za-z]\+\+|[A-Za-z0-9]+[™®©]"
+SYM_PLAIN = re.compile(r"[A-Za-z0-9]+(?:[&+][A-Za-z0-9]+)+|(?<![\w])[A-Za-z]\+\+|[A-Za-z0-9]+[™®©]")
+KEEP_PAT = None
+
+
+def _keep_pattern():
+    global KEEP_PAT
+    if KEEP_PAT is None:
+        terms = sorted({k.replace("&", "&amp;") for k in KEEP_LIST}, key=len, reverse=True)
+        alt = "|".join(re.escape(t) for t in terms)
+        KEEP_PAT = re.compile((f"(?<![\\w])(?:{alt})(?![\\w])|" if alt else "") + SYM_HTML)
+    return KEEP_PAT
+
+
+def protect_keep(html: str):
+    """Thay ký hiệu/viết tắt cần giữ bằng ⟦Kn⟧ (ngoài thẻ HTML) trước khi gửi model."""
+    keeps, pat = [], _keep_pattern()
+    parts = re.split(r"(<[^>]+>)", html)
+    for i, part in enumerate(parts):
+        if part.startswith("<"):
+            continue
+        def sub(m):
+            keeps.append(m.group(0))
+            return f"⟦K{len(keeps) - 1}⟧"
+        parts[i] = pat.sub(sub, part)
+    return "".join(parts), keeps
+
+
+def protect_keep_like(html: str, keeps: list) -> str:
+    """Bản dịch cũ gửi kèm: ký hiệu nào trùng với danh sách của bản gốc cũng được thay bằng đúng mã ⟦Kn⟧ đó."""
+    used, pat = set(), _keep_pattern()
+    parts = re.split(r"(<[^>]+>)", html)
+    for i, part in enumerate(parts):
+        if part.startswith("<"):
+            continue
+        def sub(m):
+            for k, t in enumerate(keeps):
+                if k not in used and t == m.group(0):
+                    used.add(k)
+                    return f"⟦K{k}⟧"
+            return m.group(0)
+        parts[i] = pat.sub(sub, part)
+    return "".join(parts)
+
+
+def restore_keep(vi: str, keeps: list) -> str:
+    for k, t in enumerate(keeps):
+        vi = vi.replace(f"⟦K{k}⟧", t, 1)
+    return re.sub(r"⟦K\d+⟧", "", vi)
+
+
+def keep_tokens(text: str) -> Counter:
+    """Các ký hiệu/viết tắt giữ nguyên có trong một đoạn văn bản thuần."""
+    c = Counter(m.group(0).lower() for m in SYM_PLAIN.finditer(text))
+    for k in KEEP_LIST:
+        n = len(re.findall(r"(?<![\w])" + re.escape(k) + r"(?![\w])", text))
+        if n:
+            c[k.lower()] = max(c[k.lower()], n)
+    return c
+
+
 def wb(term: str) -> re.Pattern:
     return re.compile(r"(?<!\w)" + re.escape(term.strip()) + r"(?!\w)", re.I)
 
@@ -355,6 +426,16 @@ def find_issues(en_html: str, vi_html: str, names: list, terms: list = None,
     if lost or invented:
         issues.append("so_lieu: số/năm không khớp bản gốc (không được đổi, bỏ hay thêm số, năm, đơn vị): "
                       + ", ".join((lost + invented)[:6]))
+    kt_e = keep_tokens(e)
+    if kt_e:
+        kt_v = keep_tokens(v)
+        lost_kt = [t for t, c in kt_e.items() if kt_v[t] < c]
+        if lost_kt:
+            issues.append("ky_hieu: thiếu ký hiệu/viết tắt phải giữ nguyên: " + ", ".join(lost_kt[:6]))
+    if "⟦" in vi_html:
+        issues.append("lo_ma: còn mã giữ chỗ ⟦...⟧ trong bản dịch")
+    if not ref and len(e) >= 100 and len(v) < 0.45 * len(e):
+        issues.append("thieu_noi_dung: bản dịch ngắn bất thường so với bản gốc, có thể bị bỏ sót ý")
     missing = [n for n in names if n and n.strip() and name_missing(n, e, v)]
     if missing:
         issues.append("ten_rieng: tên riêng bị dịch hoặc phiên âm, phải giữ nguyên: "
@@ -676,7 +757,7 @@ def polish_system(g):
         "written by a gifted Vietnamese author: natural, smooth, rhythmic, with the same tempo, tone, "
         "humour, irony and energy as the English author. Fix stiff calques and awkward word order. "
         "Check meaning against the source and fix any mistranslation.\n"
-        "DO NOT change: HTML tags/attributes, ⟦k⟧ markers (copy each once), numbers, units, proper nouns, "
+        "DO NOT change: HTML tags/attributes, ⟦k⟧ and ⟦Kn⟧ markers (copy each once), numbers, units, proper nouns, "
         "the Vietnamese rendering of every TERM, any pronoun or address term in the tables below, or the "
         "facts. Do not add or remove information. If the draft is already good, return it unchanged.\n"
         "Return ONLY JSON: [{\"id\": <same id>, \"vi\": <final HTML fragment>}].\n\n"
@@ -717,6 +798,9 @@ def translate_system(g):
         "2. Tokens like ⟦0⟧, ⟦1⟧ are page markers. Copy each one EXACTLY ONCE into the translation, at the "
         "same place in the sentence flow as in the source. Never drop, repeat, move across sentences "
         "or alter them.\n"
+        "2b. Tokens like ⟦K0⟧, ⟦K1⟧ stand for symbols or abbreviations that must stay untouched (for example "
+        "R&D, AT&T, C++). Treat each as an ordinary word, copy it EXACTLY ONCE, never expand, translate, "
+        "shorten or drop it.\n"
         "3. PROPER NOUNS keep their ORIGINAL English spelling exactly: people, companies, "
         "organisations, products, publications and titles of works. Never transliterate them into "
         "Vietnamese sounds. GEOGRAPHY (continents, regions, countries, well-known cities) uses the "
@@ -973,13 +1057,14 @@ class Pipeline:
         Mốc trang được thay bằng ⟦k⟧ khi gửi và ghép lại bằng code khi nhận."""
         text = " ".join(plain(h) for _, h, _ in items)
         system = translate_system(self._glossary_for(text))
-        payload_items, protected = [], {}
+        payload_items, protected, kept = [], {}, {}
         for i, (k, h, _) in enumerate(items):
             ph, mk = protect_markers(h)
-            protected[k] = mk
+            ph, kp = protect_keep(ph)
+            protected[k], kept[k] = mk, kp
             entry = {"id": i + 1, "html": ph}
             if prev and k in prev:
-                entry["previous_translation"] = strip_markers(prev[k])
+                entry["previous_translation"] = protect_keep_like(strip_markers(prev[k]), kept[k])
             if notes and k in notes:
                 entry["problems"] = notes[k]
             payload_items.append(entry)
@@ -1000,7 +1085,7 @@ class Pipeline:
                 try:
                     k, src_html = items[int(o["id"]) - 1][0], items[int(o["id"]) - 1][1]
                     if isinstance(o.get("vi"), str) and o["vi"].strip():
-                        res[k] = restore_markers(src_html, o["vi"], protected[k])
+                        res[k] = restore_markers(src_html, restore_keep(o["vi"], kept[k]), protected[k])
                 except Exception:
                     continue
         except BadOutput as e:
@@ -1194,9 +1279,12 @@ class Pipeline:
                     raise Stopped()
                 keys = [k for k, _, _ in batch]
                 self.progress("qa", 0.45 + 0.5 * done / total, f"QA 4/4: đang sửa {done}/{total} đoạn lỗi")
+                # mã giữ chỗ sót hoặc bản dịch thiếu ý: dịch lại từ bản gốc, không đưa bản hỏng làm mẫu
                 res = self._translate_items(batch, "",
                                             notes={k: issues[k] for k in keys},
-                                            prev={k: self.cache[k] for k in keys if k in self.cache})
+                                            prev={k: self.cache[k] for k in keys if k in self.cache
+                                                  and not any(i.startswith(("lo_ma", "thieu_noi_dung"))
+                                                              for i in issues[k])})
                 for k, v in res.items():
                     self.cache[k] = v
                 done += len(batch)
