@@ -1,6 +1,6 @@
 # Dịch sách Anh → Việt bằng Gemini (EPUB và PDF)
 
-👉 **Mở app: [epub-translator-english2vietnamese.streamlit.app](https://epub-translator-english2vietnamese.streamlit.app/)**
+👉 **Mở web để translate: [epub-translator-english2vietnamese.streamlit.app](https://epub-translator-english2vietnamese.streamlit.app/)**
 
 Nhận **EPUB** hoặc **PDF có lớp chữ**, dịch bằng Gemini, xuất **EPUB** và/hoặc **PDF** (khổ điện thoại/tablet).
 
