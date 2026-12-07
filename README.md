@@ -22,6 +22,8 @@ Nhận **EPUB** hoặc **PDF có lớp chữ**, dịch bằng Gemini, xuất **E
 | `keep_terms.json` | Ký hiệu/viết tắt phải giữ nguyên (tự thêm được) |
 | `requirements.txt` | Thư viện Python |
 | `packages.txt` | Thư viện hệ thống cho WeasyPrint (xuất PDF) |
+| `kindle/nhanvat.koplugin/` | Plugin KOReader "Nhân vật" cho Kindle (đọc `nhanvat.json` nhúng trong EPUB) |
+| `tests/test_nhanvat_embed.py` | Test phần trích nhân vật và nhúng vào EPUB (`python tests/test_nhanvat_embed.py`) |
 | `.gitignore` | Không đưa thư mục `work/` lên GitHub |
 
 Thiếu `packages.txt` thì app vẫn chạy, nhưng nút tạo PDF sẽ báo lỗi.
@@ -59,6 +61,15 @@ Mở http://localhost:8501. Muốn xuất PDF trên laptop cần cài thêm thư
 4. Bấm *Bắt đầu dịch*. Có thể bấm *Dừng* và *Tiếp tục* bất cứ lúc nào; tiến độ lưu trong `cache.json`.
 5. Khi xong, tải EPUB; với PDF thì bấm *Tạo PDF* rồi tải.
 6. Tải thêm `glossary.json` và `qa_report.json` nếu muốn xem bảng thuật ngữ hoặc các đoạn QA còn nghi ngờ.
+
+### Tuỳ chọn *Nhân vật* (đọc trên Kindle với KOReader)
+Bật *Nhân vật: thêm thông tin nhân vật và từ viết tắt vào EPUB* trước khi bấm dịch. Sau khi dịch xong, app chạy thêm một bước trích từ bản gốc: mỗi nhân vật có tên riêng (vai trò, việc họ làm) và mỗi từ viết tắt (nghĩa đầy đủ theo sách, mô tả ngắn), theo từng phần của sách (khoảng 30.000 ký tự một yêu cầu, có thể dừng và tiếp tục). Kết quả nhúng vào chính file EPUB tải về dưới dạng file `nhanvat.json` (khai báo trong manifest của OPF), nên bạn chỉ gửi một file `.epub` sang Kindle.
+
+Plugin `kindle/nhanvat.koplugin` đọc file này: copy thư mục đó vào `koreader/plugins/` trên Kindle, mở sách, bôi đen tên hoặc từ viết tắt rồi bấm *Nhân vật*. Không cần wifi, không cần quét lại, và chỉ hiện những gì đã xuất hiện trước vị trí bạn đang đọc. Sách không có `nhanvat.json` vẫn dùng plugin như bình thường (quét bằng API hoặc tra trực tiếp).
+
+Giới hạn đã biết: vị trí xuất hiện tính theo tỉ lệ ký tự của sách gốc, nên gần đúng chứ không chính xác từng trang; việc đọc file bên trong EPUB của plugin (thư viện zip của KOReader, dự phòng bằng lệnh `unzip`) chưa được kiểm chứng trên Kindle thật.
+
+Dữ liệu trích nằm trong thư mục phiên (`nhanvat_data.json`), mất khi thư mục bị dọn; hãy tải EPUB về ngay khi xong.
 
 ### Dữ liệu và riêng tư
 - Mỗi phiên có mã riêng nằm trong link (`?s=...`) và thư mục riêng trên máy chủ; người khác không thấy dữ liệu của bạn. Hãy bookmark đúng link đang mở để nối lại sau, và không gửi link đó cho ai.

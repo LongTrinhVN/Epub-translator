@@ -35,6 +35,8 @@ STOP_EN = re.compile(r"\b(the|and|of|to|is|was|that|with|for|which|from|they|the
 MIN_SAME_LEN = 40   # đoạn giống hệt bản gốc dài hơn mức này mới bị coi là chưa dịch
 MAX_NAME_LEN_SKIP = 3
 GLOSSARY_VERSION = 4
+NV_PATH = "nhanvat.json"        # file dữ liệu nhân vật/viết tắt nhúng trong EPUB (plugin KOReader đọc)
+NV_SLICE_CHARS = 30000          # mỗi lần gọi API xử lý tối đa chừng này ký tự gốc
 
 
 class QuotaExhausted(Exception):
@@ -473,10 +475,17 @@ class Gemini:
         self.stop = stop_event or threading.Event()
 
     def json(self, system, prompt, temperature=0.2, retries=7):
+        return parse_json(self._call(system, prompt, temperature, retries, "application/json"))
+
+    def text(self, system, prompt, temperature=0.2, retries=7):
+        return self._call(system, prompt, temperature, retries, None)
+
+    def _call(self, system, prompt, temperature, retries, mime):
         from google.genai import types
-        cfg = types.GenerateContentConfig(
-            system_instruction=system, temperature=temperature,
-            response_mime_type="application/json")
+        kw = dict(system_instruction=system, temperature=temperature)
+        if mime:
+            kw["response_mime_type"] = mime
+        cfg = types.GenerateContentConfig(**kw)
         for attempt in range(retries):
             if self.stop.is_set():
                 raise Stopped()
@@ -506,7 +515,7 @@ class Gemini:
                 raise
             if not txt:
                 raise BadOutput("Phản hồi trống (có thể bị bộ lọc an toàn chặn)")
-            return parse_json(txt)
+            return txt
         raise QuotaExhausted("Thử lại nhiều lần vẫn bị giới hạn")
 
 
@@ -585,6 +594,23 @@ class Epub:
                 out.append(el.get_text(" ", strip=True))
         return out
 
+    def nv_slices(self, limit=NV_SLICE_CHARS):
+        """[(pct, text)]: cắt văn bản gốc thành các phần <= limit ký tự (theo đoạn);
+        pct = vị trí bắt đầu phần đó trong sách (0..1), dùng để plugin Kindle chống spoil."""
+        paras = self.plain_paragraphs()
+        total = sum(len(p) + 1 for p in paras) or 1
+        out, cur, n, start, pos = [], [], 0, 0, 0
+        for p in paras:
+            if cur and n + len(p) + 1 > limit:
+                out.append((start / total, "\n".join(cur)))
+                cur, n, start = [], 0, pos
+            cur.append(p)
+            n += len(p) + 1
+            pos += len(p) + 1
+        if cur:
+            out.append((start / total, "\n".join(cur)))
+        return out
+
     def all_items(self):
         """[(key, html, kind)] theo thứ tự, bỏ trùng."""
         seen, out = set(), []
@@ -600,11 +626,12 @@ class Epub:
                     out.append((key, text, "plain"))
         return out
 
-    def build(self, cache: dict, mode="vi") -> bytes:
-        """Mỗi lần build đọc lại EPUB gốc nên gọi nhiều lần không làm hỏng dữ liệu."""
-        return Epub(self.data)._build(cache, mode)
+    def build(self, cache: dict, mode="vi", nhanvat=None) -> bytes:
+        """Mỗi lần build đọc lại EPUB gốc nên gọi nhiều lần không làm hỏng dữ liệu.
+        nhanvat: dict dữ liệu nhân vật/viết tắt (xem Pipeline.nhanvat_scan), nhúng vào EPUB."""
+        return Epub(self.data)._build(cache, mode, nhanvat)
 
-    def _build(self, cache: dict, mode="vi") -> bytes:
+    def _build(self, cache: dict, mode="vi", nhanvat=None) -> bytes:
         replaced = {}
         for p, soup, blocks in self.docs:
             changed = False
@@ -647,15 +674,27 @@ class Epub:
             if changed:
                 replaced[p] = str(soup).encode("utf-8")
         opf = re.sub(r"(<dc:language[^>]*>)[^<]*(</dc:language>)", r"\1vi\2", self.opf_text)
+        extra = {}
+        if nhanvat and nhanvat.get("chunks"):
+            extra[NV_PATH] = json.dumps(nhanvat, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            rel = posixpath.relpath(NV_PATH, self.opf_dir or ".")
+            if 'id="nhanvat-data"' not in opf:
+                opf = opf.replace("</manifest>",
+                                  f'<item id="nhanvat-data" href="{rel}" media-type="application/json"/></manifest>', 1)
         replaced[self.opf_path] = opf.encode("utf-8")
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zout:
             for info in self.zin.infolist():
+                if info.filename in extra:
+                    continue
                 data = replaced.get(info.filename, None)
                 if data is None:
                     data = self.zin.read(info.filename)
                 zout.writestr(copy.copy(info), data)
+            for name, data in extra.items():
+                zout.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0)), data,
+                              compress_type=zipfile.ZIP_DEFLATED)
         return buf.getvalue()
 
 
@@ -872,14 +911,42 @@ def merge_places(places, text):
     return out
 
 
+NHANVAT_SYS = ("Từ đoạn sau, liệt kê 2 loại, mỗi mục một dòng, không giải thích thêm.\n"
+               "1) Nhân vật có tên riêng (người), dạng: P | Tên | công việc/vai trò/bộ phận và việc chính họ "
+               "làm trong đoạn này (1-2 câu ngắn, tối đa 30 từ, tiếng Việt). Giữ nguyên tên tiếng Anh. "
+               "Bỏ người chỉ nhắc thoáng qua, tối đa 20 người.\n"
+               "2) Từ viết tắt (chữ in hoa từ 2 ký tự, ví dụ TSMC, EUV), dạng: A | VIẾT TẮT | nghĩa đầy đủ "
+               "như sách ghi (tiếng Anh nguyên văn) - nó là gì, làm gì (tối đa 30 từ, tiếng Việt). Chỉ lấy "
+               "nghĩa theo văn bản đoạn này; nếu đoạn không giải thích nghĩa đầy đủ thì bỏ qua. Tối đa 15 mục.\n"
+               "Không có gì thì trả '-'.")
+
+
+def parse_nhanvat(text: str):
+    """Dòng 'P | Tên | mô tả' / 'A | VIẾT TẮT | mô tả' -> [[tên, mô tả], [tên, mô tả, "a"], ...]."""
+    out = []
+    for raw in (text or "").splitlines():
+        line = re.sub(r"^[\s\-\*]+", "", raw).replace("*", "")
+        m = re.match(r"^([PpAa])\s*\|\s*(.+)$", line)
+        if not m or "|" not in m.group(2):
+            continue
+        name, note = [x.strip() for x in m.group(2).split("|", 1)]
+        if not name or len(name) > 60 or not note:
+            continue
+        out.append([name, note, "a"] if m.group(1) in "Aa" else [name, note])
+    return out
+
+
 class Pipeline:
     def __init__(self, epub_bytes, api_key, model, workdir, mode="vi", rpm=5,
-                 batch_chars=20000, progress=None, log=print, stop_event=None, polish=False):
+                 batch_chars=20000, progress=None, log=print, stop_event=None, polish=False,
+                 nhanvat=False):
         self.ep = Epub(epub_bytes)
         self.dir = Path(workdir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.mode = mode
         self.do_polish = polish
+        self.do_nhanvat = nhanvat
+        self.nv_path = self.dir / "nhanvat_data.json"
         self.batch_chars = batch_chars
         self.progress = progress or (lambda stage, frac, msg: None)
         self.log = log
@@ -1298,8 +1365,32 @@ class Pipeline:
         self.progress("qa", 1.0, f"QA xong: sửa {fixed}/{total}, còn {len(final)} đoạn cần xem lại")
 
     # ---- 4) build
+    # ---- 5) nhân vật + viết tắt (tuỳ chọn), nhúng vào EPUB cho plugin KOReader "Nhân vật"
+    def nhanvat_data(self):
+        d = self._load(self.nv_path, None)
+        return d if isinstance(d, dict) and d.get("chunks") else None
+
+    def nhanvat_scan(self):
+        d = self._load(self.nv_path, None) or {}
+        chunks = d.get("chunks", [])
+        slices = self.ep.nv_slices()
+        for i, (pct, text) in enumerate(slices):
+            if i < len(chunks):
+                continue
+            self.progress("nhanvat", i / len(slices), f"Trích nhân vật và từ viết tắt ({i + 1}/{len(slices)})...")
+            try:
+                n = parse_nhanvat(self.g.text(NHANVAT_SYS, text, temperature=0.1))
+            except BadOutput:
+                self.log(f"Phần {i + 1} bị chặn hoặc trống, bỏ qua phần này.")
+                n = []
+            chunks.append({"pct": round(pct, 5), "n": n})
+            self._save(self.nv_path, {"format": "nhanvat-embedded", "v": 1,
+                                      "total": len(slices), "chunks": chunks})
+        self.progress("nhanvat", 1.0, "Xong phần nhân vật và từ viết tắt.")
+
     def build(self, mode=None) -> bytes:
-        return self.ep.build(self.cache, mode or self.mode)
+        nv = self.nhanvat_data() if self.do_nhanvat else None
+        return self.ep.build(self.cache, mode or self.mode, nv)
 
     def stats(self):
         total = len(self.ep.all_items())
@@ -1312,3 +1403,5 @@ class Pipeline:
         if self.do_polish:
             self.polish()
         self.qa()
+        if self.do_nhanvat:
+            self.nhanvat_scan()

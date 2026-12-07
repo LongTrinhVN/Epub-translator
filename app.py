@@ -74,14 +74,15 @@ class Job:
     def progress(self, stage, frac, msg):
         self.stage, self.frac, self.msg = stage, frac, msg
 
-    def start(self, data, key, model, mode, rpm, batch, wd, polish=False):
+    def start(self, data, key, model, mode, rpm, batch, wd, polish=False, nhanvat=False):
         self.stop = threading.Event()
         self.status, self.error = "running", ""
 
         def target():
             try:
                 self.pipe = core.Pipeline(data, key, model, wd, mode, rpm, batch,
-                                          self.progress, self.log, self.stop, polish=polish)
+                                          self.progress, self.log, self.stop, polish=polish,
+                                          nhanvat=nhanvat)
                 self.pipe.run()
                 self.status = "done"
             except core.QuotaExhausted as e:
@@ -163,6 +164,12 @@ with st.sidebar:
     polish = st.checkbox("Biên tập văn phong (mượt và tự nhiên hơn)", value=True,
                          help="Thêm một lượt viết lại sau khi dịch để câu văn mượt, đúng nhịp và năng lượng của tác giả. "
                               "Tốn thêm khoảng một lượt yêu cầu cho mỗi lô, nên chậm hơn và dùng nhiều hạn mức hơn.")
+
+    nhanvat = st.checkbox("Nhân vật: thêm thông tin nhân vật và từ viết tắt vào EPUB", value=False,
+                          help="Sau khi dịch, trích danh sách nhân vật (vai trò) và từ viết tắt (nghĩa đầy đủ) rồi "
+                               "nhúng vào chính file EPUB. Plugin KOReader \"Nhân vật\" trên Kindle đọc được, "
+                               "bạn chỉ cần bôi đen tên và bấm Nhân vật, không cần wifi hay quét lại. "
+                               "Tốn thêm khoảng một yêu cầu cho mỗi 30.000 ký tự của sách.")
 
     out_fmt = st.radio("Định dạng xuất", ["EPUB", "PDF", "EPUB + PDF"],
                        help="PDF được dựng từ bản dịch hoàn chỉnh, khổ nhỏ để đọc trên điện thoại và tablet.")
@@ -249,7 +256,7 @@ if up:
         else "Bắt đầu dịch"
     b1, b2 = st.columns(2)
     if b1.button(label, disabled=running or not (api_key and model), type="primary"):
-        job.start(data, api_key, model, mode, rpm, batch, wd, polish)
+        job.start(data, api_key, model, mode, rpm, batch, wd, polish, nhanvat)
         st.rerun()
     if b2.button("Dừng", disabled=not running):
         job.stop.set()
@@ -269,6 +276,15 @@ if up:
     gloss_p = wd / "glossary.json"
     qa_p = wd / "qa_report.json"
     total = len(probe.all_items())
+    nv_data = None
+    if nhanvat and (wd / "nhanvat_data.json").exists():
+        try:
+            nv_data = json.loads((wd / "nhanvat_data.json").read_text(encoding="utf-8"))
+            if nv_data.get("total") and len(nv_data.get("chunks", [])) < nv_data["total"]:
+                st.caption(f"Nhân vật: mới trích {len(nv_data['chunks'])}/{nv_data['total']} phần, "
+                           "bản tải về hiện chỉ có thông tin nhân vật của phần đã xong.")
+        except Exception:  # noqa
+            nv_data = None
     if cache_p.exists():
         cache = json.loads(cache_p.read_text(encoding="utf-8"))
         done = sum(1 for k, _, _ in probe.all_items() if k in cache)
@@ -283,7 +299,7 @@ if up:
             auto = auto_purge and complete and out_fmt != "EPUB + PDF"
             if want_epub:
                 st.download_button(
-                    "⬇️ Tải EPUB" + part, probe.build(cache, mode), file_name=stem + suffix + ".epub",
+                    "⬇️ Tải EPUB" + part, probe.build(cache, mode, nv_data), file_name=stem + suffix + ".epub",
                     mime="application/epub+zip",
                     on_click=(purge if (auto and out_fmt == "EPUB") else None),
                     args=((sid,) if (auto and out_fmt == "EPUB") else None))
