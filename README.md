@@ -24,7 +24,6 @@ Nhận **EPUB** hoặc **PDF có lớp chữ**, dịch bằng Gemini, xuất **E
 | `keep_terms.json` | Ký hiệu/viết tắt phải giữ nguyên (tự thêm được) |
 | `requirements.txt` | Thư viện Python |
 | `packages.txt` | Thư viện hệ thống cho WeasyPrint (xuất PDF) |
-| `kindle/nhanvat.koplugin/` | Plugin KOReader "Nhân vật" cho Kindle (đọc `nhanvat.json` nhúng trong EPUB) |
 | `tests/test_nhanvat_embed.py` | Test phần trích nhân vật và nhúng vào EPUB (`python tests/test_nhanvat_embed.py`) |
 | `.gitignore` | Không đưa thư mục `work/` lên GitHub |
 
@@ -67,7 +66,7 @@ Mở http://localhost:8501. Muốn xuất PDF trên laptop cần cài thêm thư
 ### Tuỳ chọn *Nhân vật* (đọc trên Kindle với KOReader)
 Bật *Nhân vật: thêm thông tin nhân vật và từ viết tắt vào EPUB* trước khi bấm dịch. Sau khi dịch xong, app chạy thêm một bước trích từ bản gốc: mỗi nhân vật có tên riêng (vai trò, việc họ làm) và mỗi từ viết tắt (nghĩa đầy đủ theo sách, mô tả ngắn), theo từng phần của sách (khoảng 30.000 ký tự một yêu cầu, có thể dừng và tiếp tục). Kết quả nhúng vào chính file EPUB tải về dưới dạng file `nhanvat.json` (khai báo trong manifest của OPF), nên bạn chỉ gửi một file `.epub` sang Kindle.
 
-Plugin `kindle/nhanvat.koplugin` đọc file này: copy thư mục đó vào `koreader/plugins/` trên Kindle, mở sách, bôi đen tên hoặc từ viết tắt rồi bấm *Nhân vật*. Không cần wifi, không cần quét lại, và chỉ hiện những gì đã xuất hiện trước vị trí bạn đang đọc. Sách không có `nhanvat.json` vẫn dùng plugin như bình thường (quét bằng API hoặc tra trực tiếp).
+Plugin [nhanvat.koplugin](https://github.com/LongTrinhVN/nhanvat.koplugin) (repo riêng, có hướng dẫn cài) đọc file này: chép thư mục plugin vào `koreader/plugins/` trên Kindle, mở sách, bôi đen tên hoặc từ viết tắt rồi bấm *Nhân vật*. Không cần wifi, không cần quét lại, và chỉ hiện những gì đã xuất hiện trước vị trí bạn đang đọc. Sách không có `nhanvat.json` vẫn dùng plugin như bình thường (quét bằng API hoặc tra trực tiếp).
 
 Giới hạn đã biết: vị trí xuất hiện tính theo tỉ lệ ký tự của sách gốc, nên gần đúng chứ không chính xác từng trang; việc đọc file bên trong EPUB của plugin (thư viện zip của KOReader, dự phòng bằng lệnh `unzip`) chưa được kiểm chứng trên Kindle thật.
 
