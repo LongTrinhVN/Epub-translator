@@ -20,6 +20,7 @@ Nhận **EPUB** hoặc **PDF có lớp chữ**, dịch bằng Gemini, xuất **E
 | `app.py` | Giao diện Streamlit |
 | `core.py` | Quét, dịch, QA, dựng EPUB |
 | `docs_io.py` | PDF → EPUB và EPUB → PDF |
+| `mailer.py` | Gửi bản dịch về email và thống kê sử dụng |
 | `geo_vi.json` | Bảng tên địa lý tiếng Việt (tự thêm dòng được) |
 | `keep_terms.json` | Ký hiệu/viết tắt phải giữ nguyên (tự thêm được) |
 | `requirements.txt` | Thư viện Python |
@@ -43,6 +44,19 @@ Thiếu `packages.txt` thì app vẫn chạy, nhưng nút tạo PDF sẽ báo l�
 **Cập nhật code sau này:** sửa file trên GitHub (hoặc upload đè) → vào Streamlit Cloud → *Manage app* → *Reboot app*.
 
 **API key:** lấy tại Google AI Studio. Không dán key vào chat, README hay code. Nếu lỡ lộ, xoá key đó trong AI Studio và tạo key mới.
+
+### Gửi bản dịch qua email (tuỳ chọn)
+
+1. Dùng một Gmail riêng để gửi: bật *Xác minh 2 bước*, rồi tạo *Mật khẩu ứng dụng* tại https://myaccount.google.com/apppasswords.
+2. Streamlit Cloud → *Manage app* → *Settings* → *Secrets*, dán (giữ dấu nháy):
+
+```
+SMTP_USER = "gmail-gui-di@gmail.com"
+SMTP_APP_PASSWORD = "16 ky tu"
+ADMIN_EMAIL = "mail-nhan-thong-ke@gmail.com"
+```
+
+Không ghi các giá trị này vào code hay repo. Chưa đặt Secrets thì ô email không hiện. Gửi theo định dạng đã chọn; file lớn quá thì mail chỉ có link. Hết hạn mức hoặc lỗi thì gửi mail báo. App bị ngủ hoặc khởi động lại giữa chừng thì không có mail.
 
 ## 3. Chạy trên laptop (không bắt buộc)
 

@@ -18,6 +18,7 @@ from pathlib import Path
 import streamlit as st
 
 import core
+import mailer
 
 try:
     import docs_io
@@ -53,6 +54,17 @@ def limits_for(model_id: str):
     return None
 
 
+def mail_config():
+    """Cấu hình gửi mail từ Streamlit Secrets; None nếu chưa đặt (app chạy như không có mail)."""
+    try:
+        cfg = {k: str(st.secrets[k]) for k in ("SMTP_USER", "SMTP_APP_PASSWORD")}
+        for k in ("ADMIN_EMAIL", "APP_URL"):
+            cfg[k] = str(st.secrets.get(k, ""))
+        return cfg
+    except Exception:  # noqa: không có secrets.toml hoặc thiếu khoá
+        return None
+
+
 @st.cache_resource
 def get_jobs():
     return {}
@@ -74,7 +86,7 @@ class Job:
     def progress(self, stage, frac, msg):
         self.stage, self.frac, self.msg = stage, frac, msg
 
-    def start(self, data, key, model, mode, rpm, batch, wd, polish=False, nhanvat=False):
+    def start(self, data, key, model, mode, rpm, batch, wd, polish=False, nhanvat=False, on_finish=None):
         self.stop = threading.Event()
         self.status, self.error = "running", ""
 
@@ -95,6 +107,9 @@ class Job:
             except Exception as e:  # noqa
                 self.status = "error"
                 self.error = f"{type(e).__name__}: {e}"
+            self.error = self.error.replace(key, "***")
+            if on_finish:
+                on_finish(self.status, self.error, self.log)
 
         self.thread = threading.Thread(target=target, daemon=True)
         self.thread.start()
@@ -184,6 +199,15 @@ with st.sidebar:
             f"| {k} | {r} | {d} | {n} |" for k, r, _, d, n in FREE_LIMITS))
         st.caption("Số liệu lấy từ ảnh chụp Google AI Studio. Kiểm tra lại trước khi dùng.")
 
+mail_cfg = mail_config()
+email = ""
+if mail_cfg:
+    email = st.text_input("Email nhận bản dịch", placeholder="ban@gmail.com",
+                          help="Dịch xong app tự gửi file về đây. Bấm Bắt đầu dịch rồi có thể đóng trang.").strip()
+    st.caption("Email và tên file được ghi nhận để thống kê sử dụng.")
+    if email and not mailer.valid_email(email):
+        st.error("Email chưa đúng.")
+
 up = st.file_uploader("Tải file EPUB hoặc PDF lên", type=["epub", "pdf"])
 c_up, g_up = st.columns(2)
 extra = c_up.file_uploader("(Tuỳ chọn) cache.json để tiếp tục", type=["json"])
@@ -255,8 +279,18 @@ if up:
     label = "Tiếp tục" if job.status in ("paused", "stopped", "error") or (wd / "cache.json").exists() \
         else "Bắt đầu dịch"
     b1, b2 = st.columns(2)
-    if b1.button(label, disabled=running or not (api_key and model), type="primary"):
-        job.start(data, api_key, model, mode, rpm, batch, wd, polish, nhanvat)
+    if b1.button(label, disabled=running or not (api_key and model)
+                 or bool(mail_cfg and not mailer.valid_email(email)), type="primary"):
+        on_finish = None
+        if mail_cfg:
+            info = {"sid": sid, "email": email, "name": up.name, "stem": Path(up.name).stem, "model": model,
+                    "mode": mode, "nhanvat": nhanvat, "out_fmt": out_fmt, "pdf_pages": pdf_pages,
+                    "pdf_mm": PDF_SIZES[pdf_size_label]}
+
+            def on_finish(status, error, log, info=info, cfg=mail_cfg, data=data, wd=wd):
+                mailer.notify(cfg, {**info, "status": status, "error": error}, data, wd, log)
+
+        job.start(data, api_key, model, mode, rpm, batch, wd, polish, nhanvat, on_finish)
         st.rerun()
     if b2.button("Dừng", disabled=not running):
         job.stop.set()
@@ -265,6 +299,8 @@ if up:
         st.progress(min(max(job.frac, 0.0), 1.0), text=f"[{job.stage or '...'}] {job.msg}")
         if job.status == "done":
             st.success("Hoàn tất.")
+            if mail_cfg:
+                st.caption("Mail được gửi ngay sau đó, xem Nhật ký nếu chưa thấy (kiểm tra cả mục Spam).")
         elif job.status in ("paused", "error"):
             st.warning(job.error)
         elif job.status == "stopped":
@@ -335,7 +371,7 @@ if up:
         st.download_button("⬇️ Tải qa_report.json (các đoạn nên xem lại)",
                            qa_p.read_bytes(), file_name="qa_report.json", mime="application/json")
 
-    if job.status == "running":
+    if job.status == "running" or (job.thread and job.thread.is_alive()):
         time.sleep(2)
         st.rerun()
 
