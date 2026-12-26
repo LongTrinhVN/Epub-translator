@@ -20,6 +20,7 @@ Nhận **EPUB** hoặc **PDF có lớp chữ**, dịch bằng Gemini, xuất **E
 | `app.py` | Giao diện Streamlit |
 | `core.py` | Quét, dịch, QA, dựng EPUB |
 | `docs_io.py` | PDF → EPUB và EPUB → PDF |
+| `ebook.py`, `ebook_ui.py` | Tab *Làm Ebook* |
 | `mailer.py` | Gửi bản dịch về email và thống kê sử dụng |
 | `geo_vi.json` | Bảng tên địa lý tiếng Việt (tự thêm dòng được) |
 | `keep_terms.json` | Ký hiệu/viết tắt phải giữ nguyên (tự thêm được) |
@@ -90,6 +91,9 @@ Dữ liệu trích nằm trong thư mục phiên (`nhanvat_data.json`), mất kh
 - Mỗi phiên có mã riêng nằm trong link (`?s=...`) và thư mục riêng trên máy chủ; người khác không thấy dữ liệu của bạn. Hãy bookmark đúng link đang mở để nối lại sau, và không gửi link đó cho ai.
 - Thư mục trên Streamlit Cloud không lâu dài. Luôn tải `cache.json` và `glossary.json` về sau mỗi lần dịch.
 - Nút *Xoá toàn bộ dữ liệu* xoá bản dịch, glossary, tiến độ và nhật ký của phiên. Có thể bật *Tự xoá* sau khi tải file (chỉ khi dịch 100% và chọn một định dạng xuất).
+
+### Tab *Làm Ebook* (không cần API key)
+Tải PDF có lớp chữ hoặc EPUB, nhận lại EPUB đã dọn: bìa co theo màn hình (tự lấy hoặc tải ảnh lên), mục lục và chương, page-list nếu file có mốc trang, bỏ font nhúng, sửa chữ dính và dấu tiếng Việt tổ hợp rời. Không dịch, không sửa chính tả, không OCR. App tự kiểm tra cấu trúc và link, không thay cho việc mở thử trên máy đọc.
 
 ## 5. Chuyển đổi định dạng: làm được gì, giới hạn gì
 

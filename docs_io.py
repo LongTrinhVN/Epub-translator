@@ -31,6 +31,7 @@ SENT_END = tuple(".!?:;…”\"’')]»")
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|cmr\d|symbol|stix|mt\s?extra|euclid|msbm|eufm", re.I)
 MATH_CHARS = set("∑∫√≈≤≥±×÷∂∇∞πσμΔλθαβγδεζηικνξρτφχψωΩ=<>^_{}≠∈∉⊂⊃∪∩→←↔∀∃¬∧∨")
 PAGE_NUM = re.compile(r"^\s*(?:[-–—]\s*)?(\d{1,4}|[ivxlcdm]{1,7})(?:\s*[-–—])?\s*$", re.I)
+CHAPTER = re.compile(r"^(?:chương|chapter|phần|part)\s+(?:\d{1,3}|[IVXL]{1,7})\b(?!\s*[,;)]).{0,70}$", re.I)
 ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 
 
@@ -310,6 +311,12 @@ def pdf_to_epub(pdf_bytes: bytes, title: str = None, language: str = "en", log=p
             if size < body * 0.88 and bb[1] > H * 0.55:
                 for ptxt in _paragraphs(lines, body):
                     items.append(dict(type="note", html=ptxt, y=bb[1]))
+                continue
+            if chars <= 90 and not raw.endswith((".", ",", ";")) and CHAPTER.match(raw):
+                top_size = max(max(size_count), body * 1.15)
+                heading_sizes[top_size] += 1
+                items.append(dict(type="h", html=esc(" ".join(l.text.strip() for l in lines)),
+                                  hs=top_size, y=bb[1]))
                 continue
             is_head = (size >= body * 1.15 and chars <= 250) or \
                       (bold and chars <= 90 and not raw.endswith(".") and size >= body * 0.95)
@@ -632,7 +639,8 @@ def _write_epub(title, author, lang, chapters, chap_html, assets, nav_entries, l
     # ảnh bìa = trang đầu
     cover_png = None
     try:
-        cover_png = doc[0].get_pixmap(dpi=90).tobytes("png")
+        zoom = 1600 / max(doc[0].rect.height, 1)   # đủ nét cho màn hình máy đọc sách
+        cover_png = doc[0].get_pixmap(matrix=fitz.Matrix(zoom, zoom)).tobytes("png")
         files["OEBPS/images/cover.png"] = cover_png
     except Exception:
         pass
